@@ -7,7 +7,7 @@
 <p align="center">Battery levels for your wireless devices, right in the Windows system tray.</p>
 
 <p align="center">
-  <a href="https://get.microsoft.com/installer/download/9np6xlpqmd7b?referrer=appbadge">
+  <a href="https://apps.microsoft.com/detail/9np6xlpqmd7b">
     <img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get Volty from Microsoft Store" width="200">
   </a>
 </p>
