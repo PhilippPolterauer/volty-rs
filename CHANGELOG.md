@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0-tray-only.1] - 2026-11-29
+
+### Added
+
+- Published a portable Windows x64 tray-only prerelease with battery readings, alerts, native Settings, and About. Left-click the tray icon to open Settings.
+- The tray-only build omits the battery dashboard, its history and data-management pages, HTML dashboard export, and in-app updates.
+
 ## [0.17.0] - 2026-11-24
 
 ### Added
