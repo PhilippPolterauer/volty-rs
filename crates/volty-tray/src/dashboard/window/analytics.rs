@@ -6,8 +6,10 @@ use std::{
 
 use eframe::egui::{
     self, pos2, vec2, Align, Button, Color32, ComboBox, Frame, Layout, Rect, RichText, ScrollArea,
-    Sense, Stroke, Ui,
+    Sense, Stroke, StrokeKind, Ui,
 };
+
+use crate::config::BatteryColorMap;
 
 use super::{
     super::model::{DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
@@ -15,8 +17,9 @@ use super::{
     assets::Icon,
     canvas,
     chart::{self, ActivityHit, ActivityState, Forecast, Plot, Projection, Series, TimeRange},
-    duration, live_device, live_percent, percent, platform, selected_inventory, Dashboard,
-    Snapshot,
+    duration, live_device, live_percent,
+    navigation::{self, Indicator},
+    percent, platform, selected_inventory, Dashboard, Snapshot,
 };
 
 const ALL: u32 = u32::MAX;
@@ -397,14 +400,7 @@ impl HistoryView {
             });
             if let Some(index) = focused {
                 let row = &rows[index];
-                summary(
-                    ui,
-                    row,
-                    self.series_color(ui, row.identity),
-                    None,
-                    None,
-                    now,
-                );
+                summary(ui, row, snapshot.battery_colors, None, None, now);
             }
             let paused = selected_inventory(&snapshot.data, focus.as_deref())
                 .is_some_and(|item| !item.history_recording_enabled);
@@ -459,7 +455,7 @@ impl HistoryView {
         summary(
             ui,
             row,
-            self.series_color(ui, row.identity),
+            snapshot.battery_colors,
             fit,
             focus_index.map(|_| reference.device.samples),
             now,
@@ -665,27 +661,12 @@ impl HistoryView {
         let active = focus.as_deref() == Some(row.identity);
         let mut visible = self.visible(row.identity);
         let color = self.series_color(ui, row.identity);
-        let surface = ui.visuals().window_fill;
-        let fill = if active {
-            surface.lerp_to_gamma(accent(ui), 0.09)
-        } else {
-            surface
-        };
-        let border = if active {
-            ui.visuals()
-                .window_stroke
-                .color
-                .lerp_to_gamma(accent(ui), 0.32)
-        } else {
-            Color32::TRANSPARENT
-        };
+        let background = ui.painter().add(egui::Shape::Noop);
+        let inset = navigation::SIDEBAR_INSET;
         let item = Frame::new()
-            .fill(fill)
-            .stroke(Stroke::new(1.0, border))
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(8, 8))
+            .inner_margin(egui::Margin::symmetric(inset as i8, 9))
             .show(ui, |ui| {
-                let inner = (width - 18.0).max(90.0);
+                let inner = (width - inset * 2.0).max(90.0);
                 ui.set_width(inner);
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                 let toggle = ui
@@ -698,7 +679,7 @@ impl HistoryView {
                             self.set_visible(row.identity, visible);
                         }
                         if let Some(icon) = row.icon {
-                            icon.show(ui, 18.0, ui.visuals().weak_text_color());
+                            icon.show(ui, 18.0, navigation::icon_color(ui, active));
                         }
                         let level = ui.painter().layout_no_wrap(
                             row.level_label.clone(),
@@ -729,7 +710,7 @@ impl HistoryView {
                                         )
                                     });
                                     state_label(ui, row);
-                                    label.on_hover_text(row.name).clicked()
+                                    label.on_hover_text(row.name)
                                 },
                             )
                             .inner;
@@ -740,15 +721,18 @@ impl HistoryView {
                 battery_bar(ui, inner, row.level, color);
                 toggle
             });
-        if active {
-            let rect = item.response.rect.shrink2(vec2(1.0, 4.0));
-            ui.painter().rect_filled(
-                Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
-                2,
-                accent(ui),
-            );
-        }
-        if item.inner {
+        ui.painter().set(
+            background,
+            navigation::surface(
+                ui,
+                item.response.rect,
+                &item.inner,
+                ui.visuals().window_fill,
+                active,
+                Indicator::Left,
+            ),
+        );
+        if item.inner.clicked() {
             *focus = Some(row.identity.to_owned());
             self.invalidate_readings();
         }
@@ -2011,7 +1995,7 @@ fn state_label(ui: &mut Ui, row: &DeviceRow<'_>) {
 fn summary(
     ui: &mut Ui,
     row: &DeviceRow<'_>,
-    color: Color32,
+    battery_colors: BatteryColorMap,
     fit: Option<Forecast>,
     readings: Option<u64>,
     now: i64,
@@ -2075,42 +2059,7 @@ fn summary(
                         ui.spacing_mut().item_spacing.y = 1.0;
                         if index == 0 {
                             ui.horizontal(|ui| {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
-                                let center = rect.center();
-                                let radius = 23.0;
-                                ui.painter().circle_stroke(
-                                    center,
-                                    radius,
-                                    Stroke::new(4.0, ui.visuals().window_stroke.color),
-                                );
-                                if let Some(level) = row.level.filter(|&level| level > 0) {
-                                    let steps = usize::from(level).div_ceil(2);
-                                    let arc = (0..=steps)
-                                        .map(|step| {
-                                            let turn = step as f32 / steps as f32
-                                                * f32::from(level)
-                                                / 100.0;
-                                            let angle = turn * std::f32::consts::TAU
-                                                - std::f32::consts::FRAC_PI_2;
-                                            center + radius * vec2(angle.cos(), angle.sin())
-                                        })
-                                        .collect();
-                                    let ring_color = if row.charging {
-                                        charging_color(ui)
-                                    } else {
-                                        color
-                                    };
-                                    ui.painter()
-                                        .add(egui::Shape::line(arc, Stroke::new(4.0, ring_color)));
-                                }
-                                ui.painter().text(
-                                    center,
-                                    egui::Align2::CENTER_CENTER,
-                                    &row.level_label,
-                                    egui::FontId::proportional(14.0),
-                                    ui.visuals().text_color(),
-                                );
+                                battery_indicator(ui, row, battery_colors);
                                 ui.vertical(|ui| {
                                     ui.add(egui::Label::new(caption(title)).truncate());
                                     state_label(ui, row);
@@ -2135,6 +2084,80 @@ fn summary(
             }
         });
     });
+}
+
+fn battery_indicator(ui: &mut Ui, row: &DeviceRow<'_>, colors: BatteryColorMap) {
+    let (rect, _) = ui.allocate_exact_size(vec2(58.0, 58.0), Sense::hover());
+    let center = rect.center();
+    let radius = 25.0;
+    let thickness = 4.0;
+    let painter = ui.painter();
+    let visuals = ui.visuals();
+    let color = row.level.map_or(visuals.weak_text_color(), |level| {
+        let [r, g, b] = colors.color_for(level);
+        Color32::from_rgb(r, g, b)
+    });
+    let progress = Stroke::new(thickness, color);
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(thickness, visuals.window_stroke.color),
+    );
+    match row.level {
+        Some(100..) => {
+            painter.circle_stroke(center, radius, progress);
+        }
+        Some(level @ 1..=99) => {
+            let steps = usize::from(level).div_ceil(2);
+            let arc: Vec<_> = (0..=steps)
+                .map(|step| {
+                    let turn = step as f32 / steps as f32 * f32::from(level) / 100.0;
+                    let angle = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                    center + radius * vec2(angle.cos(), angle.sin())
+                })
+                .collect();
+            let ends = [arc[0], arc[steps]];
+            painter.add(egui::Shape::line(arc, progress));
+            for end in ends {
+                painter.circle_filled(end, thickness * 0.5, color);
+            }
+        }
+        _ => {}
+    }
+
+    let icon_center = center - vec2(0.0, 9.0);
+    let body = Rect::from_center_size(icon_center - vec2(1.0, 0.0), vec2(20.0, 12.0));
+    painter.rect_stroke(body, 2, Stroke::new(1.5, color), StrokeKind::Inside);
+    painter.rect_filled(
+        Rect::from_center_size(body.right_center() + vec2(1.0, 0.0), vec2(2.0, 5.0)),
+        1,
+        color,
+    );
+    if row.charging {
+        Icon::Bolt.paint(painter, body.center(), 10.0, charging_color(ui));
+    } else if let Some(level @ 1..=100) = row.level {
+        let inner = body.shrink(3.0);
+        painter.rect_filled(
+            Rect::from_min_size(
+                inner.min,
+                vec2(
+                    (inner.width() * f32::from(level) / 100.0).max(1.0),
+                    inner.height(),
+                ),
+            ),
+            1,
+            color,
+        );
+    }
+    let mut font = egui::TextStyle::Heading.resolve(ui.style());
+    font.size = 16.0;
+    painter.text(
+        center + vec2(0.0, 9.0),
+        egui::Align2::CENTER_CENTER,
+        &row.level_label,
+        font,
+        visuals.text_color(),
+    );
 }
 
 fn outlook(ui: &mut Ui, forecasts: &[Projection<'_>], now: i64) {

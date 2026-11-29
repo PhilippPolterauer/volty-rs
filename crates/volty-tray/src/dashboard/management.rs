@@ -157,15 +157,11 @@ impl DashboardBackend {
         Ok((inventory, tray_display))
     }
 
-    fn config(&self) -> Result<AppConfig, crate::config::ConfigError> {
+    pub(super) fn config(&self) -> Result<AppConfig, crate::config::ConfigError> {
         match &self.preview_directory {
             Some(directory) => AppConfig::load_from(directory.join("config.toml")),
             None => AppConfig::load(),
         }
-    }
-
-    pub(super) fn alert_thresholds(&self) -> Vec<u8> {
-        self.config().unwrap_or_default().low_battery_thresholds
     }
 
     fn load_settings(&self, tray_display: crate::state::TrayDisplaySettings) -> DashboardSettings {

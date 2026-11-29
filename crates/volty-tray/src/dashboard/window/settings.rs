@@ -11,6 +11,7 @@ use windows_sys::Win32::{
 };
 
 use super::super::{management::SettingsData, model::DashboardSettings};
+use super::navigation::{self, Indicator};
 use super::{accent, analytics, card, platform, DashboardBackend, DashboardInventoryDevice, Page};
 use crate::{
     config::{
@@ -1016,7 +1017,7 @@ fn section_item(
 ) -> egui::Response {
     let icon_size = 18.0;
     let gap = 8.0;
-    let inset = 12.0;
+    let inset = navigation::SIDEBAR_INSET;
     let foreground = ui.visuals().text_color();
     let text = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -1037,48 +1038,21 @@ fn section_item(
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
-    let visuals = ui.visuals();
-    let accent = accent(ui);
-    let radius = visuals.widgets.inactive.corner_radius;
     let painter = ui.painter();
-    if selected {
-        let surface = visuals.window_fill;
-        painter.rect(
-            rect,
-            radius,
-            surface.lerp_to_gamma(accent, 0.09),
-            egui::Stroke::new(1.0, visuals.window_stroke.color.lerp_to_gamma(accent, 0.5)),
-            egui::StrokeKind::Inside,
-        );
-        painter.rect_filled(
-            egui::Rect::from_min_size(
-                rect.left_top() + vec2(1.0, 5.0),
-                vec2(3.0, rect.height() - 10.0),
-            ),
-            2,
-            accent,
-        );
-    } else if response.hovered() {
-        painter.rect_filled(rect, radius, visuals.widgets.hovered.weak_bg_fill);
-    }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(2.0, accent),
-            egui::StrokeKind::Inside,
-        );
-    }
+    painter.add(navigation::surface(
+        ui,
+        rect,
+        &response,
+        ui.visuals().window_fill,
+        selected,
+        Indicator::Left,
+    ));
     let icon_rect = egui::Rect::from_center_size(
         rect.left_center() + vec2(inset + icon_size * 0.5, 0.0),
         vec2(icon_size, icon_size),
     );
     egui::Image::new((icon, icon_rect.size()))
-        .tint(if selected {
-            accent
-        } else {
-            visuals.weak_text_color()
-        })
+        .tint(navigation::icon_color(ui, selected))
         .paint_at(ui, icon_rect);
     painter.galley(
         egui::pos2(

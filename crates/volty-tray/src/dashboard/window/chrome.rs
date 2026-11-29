@@ -3,12 +3,14 @@ use eframe::egui::{
     ViewportCommand, WidgetInfo,
 };
 
+use super::navigation::{self, Indicator};
+
 pub(super) const DRAG_SENSE: Sense = Sense::CLICK.union(Sense::DRAG);
 pub(super) const HEADER_HEIGHT: f32 = super::CONTROL_HEIGHT as f32 + 20.0;
 
 pub(super) fn tab(ui: &mut Ui, label: &str, active: bool, compact: bool) -> Response {
     let size = if compact { 13.0 } else { 14.0 };
-    let padding = if compact { 12.0 } else { 14.0 };
+    let padding = if compact { 10.0 } else { 18.0 };
     let normal = egui::FontId::proportional(size);
     let mut selected = egui::TextStyle::Heading.resolve(ui.style());
     selected.size = size;
@@ -18,36 +20,27 @@ pub(super) fn tab(ui: &mut Ui, label: &str, active: bool, compact: bool) -> Resp
         painter.layout_no_wrap(label.to_owned(), normal, ui.visuals().weak_text_color());
     let active_text = painter.layout_no_wrap(label.to_owned(), selected, ui.visuals().text_color());
     let label_width = inactive_text.size().x.max(active_text.size().x);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(label_width + padding * 2.0, HEADER_HEIGHT),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(label_width + padding * 2.0, 38.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), active, label));
 
     let painter = ui.painter();
-    let highlight = rect.shrink2(vec2(1.0, 4.0));
-    let accent = super::accent(ui);
-    if response.hovered() && !active {
-        painter.rect_filled(highlight, 4, ui.visuals().window_fill);
-    }
-    if response.has_focus() {
-        painter.rect_stroke(highlight, 4, Stroke::new(1.0, accent), StrokeKind::Inside);
-    }
+    painter.add(navigation::surface(
+        ui,
+        rect,
+        &response,
+        ui.visuals().window_fill,
+        active,
+        Indicator::Bottom,
+    ));
 
     let text = if active { active_text } else { inactive_text };
     painter.galley(
-        rect.center() - text.size() * 0.5,
+        rect.center() - text.size() * 0.5 - vec2(0.0, 1.0),
         text,
         ui.visuals().text_color(),
     );
 
-    let progress = ui.ctx().animate_bool(response.id.with("underline"), active);
-    if active {
-        let width = (label_width + 8.0) * (0.85 + 0.15 * progress);
-        let indicator =
-            Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 2.5), vec2(width, 3.0));
-        painter.rect_filled(indicator, 2, accent);
-    }
     response
 }
 
