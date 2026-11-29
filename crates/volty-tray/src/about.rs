@@ -20,7 +20,7 @@ use crate::{
 
 const WINDOW_CLASS: &str = "VoltyAboutWindow";
 const WINDOW_WIDTH: i32 = 500;
-const WINDOW_HEIGHT: i32 = 312;
+const WINDOW_HEIGHT: i32 = 340;
 const ICON_SIZE: i32 = 128;
 const ICON_X: i32 = 24;
 const ICON_Y: i32 = 24;
@@ -36,21 +36,22 @@ const DESCRIPTION_X: i32 = 166;
 const DESCRIPTION_Y: i32 = 98;
 const DESCRIPTION_WIDTH: i32 = 310;
 const DESCRIPTION_HEIGHT: i32 = 56;
+const CREDIT_Y: i32 = 158;
 const DIVIDER_X: i32 = 24;
-const DIVIDER_Y: i32 = 188;
+const DIVIDER_Y: i32 = 216;
 const DIVIDER_WIDTH: i32 = 436;
 const DIVIDER_HEIGHT: i32 = 2;
-const STATUS_X: i32 = 30;
-const STATUS_Y: i32 = 158;
-const STATUS_WIDTH: i32 = 436;
-const STATUS_HEIGHT: i32 = 20;
+const FOOTER_TEXT_X: i32 = 30;
+const STATUS_Y: i32 = 186;
+const FOOTER_TEXT_WIDTH: i32 = 436;
+const FOOTER_TEXT_HEIGHT: i32 = 20;
 const STAR_BUTTON_X: i32 = 24;
 const STAR_BUTTON_WIDTH: i32 = 144;
 const DOCS_BUTTON_X: i32 = 180;
 const DOCS_BUTTON_WIDTH: i32 = 128;
 const CLOSE_BUTTON_X: i32 = 384;
 const CLOSE_BUTTON_WIDTH: i32 = 76;
-const BUTTON_Y: i32 = 220;
+const BUTTON_Y: i32 = 248;
 const BUTTON_HEIGHT: i32 = 32;
 const STAR_ON_GITHUB_ID: usize = 1001;
 const CLOSE_ID: usize = 1002;
@@ -204,14 +205,11 @@ fn create_about_icon(window: HWND, instance: HINSTANCE) -> io::Result<()> {
 
 fn create_about_text(window: HWND, instance: HINSTANCE, state: &AboutWindow) -> io::Result<()> {
     let heading = win32::to_wide("Volty");
-    let version = win32::to_wide(concat!(
-        "Version ",
-        env!("CARGO_PKG_VERSION"),
-        " · By Polterbytes"
-    ));
+    let version = win32::to_wide(concat!("Polterbytes · Version ", env!("CARGO_PKG_VERSION")));
     let description = win32::to_wide(
         "A low-overhead Windows system-tray battery monitor for supported HID devices, written in Rust.",
     );
+    let credit = win32::to_wide("Volty is built and maintained by Philipp Polterauer.");
 
     let control = win32::create_static_control(
         window,
@@ -254,6 +252,20 @@ fn create_about_text(window: HWND, instance: HINSTANCE, state: &AboutWindow) -> 
         },
     )?;
     set_control_font(control, state.fonts.body_small);
+
+    let control = win32::create_static_control(
+        window,
+        instance,
+        &credit,
+        WS_VISIBLE,
+        win32::ControlRect {
+            x: FOOTER_TEXT_X,
+            y: CREDIT_Y,
+            width: FOOTER_TEXT_WIDTH,
+            height: FOOTER_TEXT_HEIGHT,
+        },
+    )?;
+    set_control_font(control, state.fonts.body_small);
     Ok(())
 }
 
@@ -286,10 +298,10 @@ fn create_about_status(
         &status_text,
         WS_VISIBLE,
         win32::ControlRect {
-            x: STATUS_X,
+            x: FOOTER_TEXT_X,
             y: STATUS_Y,
-            width: STATUS_WIDTH,
-            height: STATUS_HEIGHT,
+            width: FOOTER_TEXT_WIDTH,
+            height: FOOTER_TEXT_HEIGHT,
         },
     )?;
     set_control_font(state.status, state.fonts.body_small);
