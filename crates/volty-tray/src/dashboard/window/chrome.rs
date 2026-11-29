@@ -3,15 +3,16 @@ use eframe::egui::{
     ViewportCommand, WidgetInfo,
 };
 
+use super::super::design::{semibold, BODY_SIZE, DESCRIPTION_SIZE};
+
 pub(super) const DRAG_SENSE: Sense = Sense::CLICK.union(Sense::DRAG);
 pub(super) const HEADER_HEIGHT: f32 = super::CONTROL_HEIGHT as f32 + 20.0;
 
 pub(super) fn tab(ui: &mut Ui, label: &str, active: bool, compact: bool) -> Response {
-    let size = if compact { 13.0 } else { 14.0 };
+    let size = if compact { DESCRIPTION_SIZE } else { BODY_SIZE };
     let padding = if compact { 10.0 } else { 14.0 };
     let normal = egui::FontId::proportional(size);
-    let mut selected = egui::TextStyle::Heading.resolve(ui.style());
-    selected.size = size;
+    let selected = semibold(size);
 
     let painter = ui.painter();
     let inactive_text =

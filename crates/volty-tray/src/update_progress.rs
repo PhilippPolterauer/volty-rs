@@ -8,23 +8,27 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Controls::{
             InitCommonControlsEx, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX, PBM_SETMARQUEE,
             PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE, PBS_SMOOTH,
         },
+        HiDpi::GetDpiForSystem,
         WindowsAndMessaging::{
             CreateWindowExW, GetWindowLongPtrW, SendMessageW, SetTimer, SetWindowLongPtrW,
-            GWL_STYLE, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY, WM_NCCREATE, WM_TIMER, WS_CAPTION,
-            WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPED, WS_VISIBLE,
+            GWL_STYLE, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_NCCREATE, WM_TIMER,
+            WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPED, WS_VISIBLE,
         },
     },
 };
 
 use crate::{
-    native_ui::{set_control_font, static_control_color, FontSet},
+    native_ui::{
+        apply_dpi_bounds, control_rect_for_dpi, move_control, scale_for_dpi, set_control_font,
+        static_control_color, FontSet,
+    },
     win32,
 };
 
@@ -189,16 +193,20 @@ fn run_window(
         return Err(io::Error::other("could not initialize the progress control").into());
     }
 
+    // SAFETY: this thread is per-monitor aware and the window starts on the primary display.
+    let dpi = unsafe { GetDpiForSystem() };
     let mut state = Box::new(WindowState {
         shared: Arc::clone(shared),
         label: ptr::null_mut(),
         bar: ptr::null_mut(),
         marquee: false,
         last_text: String::new(),
-        fonts: FontSet::new()?,
+        fonts: FontSet::new_for_dpi(dpi)?,
         create_complete: false,
     });
-    let (x, y) = center_on_primary_screen();
+    let width = scale_for_dpi(WINDOW_WIDTH, dpi);
+    let height = scale_for_dpi(WINDOW_HEIGHT, dpi);
+    let (x, y) = center_on_primary_screen(width, height);
     // SAFETY: class/title are NUL-terminated and outlive creation; the Box-backed state pointer
     // stays valid until this function returns after the window is destroyed.
     let window = unsafe {
@@ -209,8 +217,8 @@ fn run_window(
             WS_OVERLAPPED | WS_CAPTION,
             x,
             y,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
+            width,
+            height,
             ptr::null_mut(),
             ptr::null_mut(),
             instance,
@@ -221,7 +229,7 @@ fn run_window(
         return Err(io::Error::last_os_error().into());
     }
 
-    if let Err(error) = create_controls(window, instance, &mut state) {
+    if let Err(error) = create_controls(window, instance, &mut state, dpi) {
         if let Err(destroy_error) = win32::destroy_window(window) {
             let _ = win32::clear_window_state(window);
             eprintln!("Volty could not destroy the incomplete progress window: {destroy_error}");
@@ -243,18 +251,25 @@ fn run_window(
     Ok(())
 }
 
-fn center_on_primary_screen() -> (i32, i32) {
+fn center_on_primary_screen(window_width: i32, window_height: i32) -> (i32, i32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
     // SAFETY: GetSystemMetrics takes only a metric index.
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    ((width - WINDOW_WIDTH) / 2, (height - WINDOW_HEIGHT) / 2)
+    ((width - window_width) / 2, (height - window_height) / 2)
 }
 
-fn create_controls(window: HWND, instance: HINSTANCE, state: &mut WindowState) -> io::Result<()> {
+fn create_controls(
+    window: HWND,
+    instance: HINSTANCE,
+    state: &mut WindowState,
+    dpi: u32,
+) -> io::Result<()> {
     let empty = win32::to_wide("");
-    state.label = win32::create_static_control(window, instance, &empty, WS_VISIBLE, LABEL_RECT)?;
-    set_control_font(state.label, state.fonts.body_small);
+    let label = control_rect_for_dpi(LABEL_RECT, dpi);
+    state.label = win32::create_static_control(window, instance, &empty, WS_VISIBLE, label)?;
+    set_control_font(state.label, state.fonts.body);
 
+    let bar = control_rect_for_dpi(BAR_RECT, dpi);
     let class = win32::to_wide("msctls_progress32");
     state.bar = win32::create_control(
         window,
@@ -264,15 +279,34 @@ fn create_controls(window: HWND, instance: HINSTANCE, state: &mut WindowState) -
             text: &empty,
             extended_style: 0,
             style: WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-            x: BAR_RECT.x,
-            y: BAR_RECT.y,
-            width: BAR_RECT.width,
-            height: BAR_RECT.height,
+            x: bar.x,
+            y: bar.y,
+            width: bar.width,
+            height: bar.height,
             id: 0,
         },
     )?;
     // SAFETY: bar is a live progress control; the range is a plain integer pair.
     unsafe { SendMessageW(state.bar, PBM_SETRANGE32, 0, BAR_RESOLUTION as LPARAM) };
+    Ok(())
+}
+
+fn update_dpi(window: HWND, dpi: u32, suggested: RECT) -> io::Result<()> {
+    apply_dpi_bounds(window, suggested)?;
+    let state_ptr = win32::window_state::<WindowState>(window);
+    // SAFETY: GWLP_USERDATA refers to the window's boxed state on this thread.
+    let Some(state) = (unsafe { state_ptr.as_mut() }) else {
+        return Ok(());
+    };
+    if !state.create_complete {
+        return Ok(());
+    }
+    let fonts = FontSet::new_for_dpi(dpi)?;
+    for (control, rect) in [(state.label, LABEL_RECT), (state.bar, BAR_RECT)] {
+        move_control(control, control_rect_for_dpi(rect, dpi))?;
+    }
+    set_control_font(state.label, fonts.body);
+    state.fonts = fonts;
     Ok(())
 }
 
@@ -353,6 +387,15 @@ unsafe extern "system" fn window_proc(
 
     match message {
         WM_CTLCOLORSTATIC => static_control_color(wparam),
+        WM_DPICHANGED => {
+            // SAFETY: WM_DPICHANGED supplies a valid pointer to the suggested outer RECT.
+            let suggested = unsafe { *(lparam as *const RECT) };
+            let dpi = (wparam & 0xffff) as u32;
+            if let Err(error) = update_dpi(window, dpi, suggested) {
+                eprintln!("Volty could not rescale the update progress window: {error}");
+            }
+            0
+        }
         WM_TIMER => {
             let state_ptr = win32::window_state::<WindowState>(window);
             if !state_ptr.is_null() {

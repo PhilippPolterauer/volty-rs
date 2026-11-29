@@ -17,14 +17,16 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Button, Color32, ComboBox, Frame, Layout, Modal, RichText, Stroke,
-    ThemePreference, Ui,
+    self, Align, Button, Color32, ComboBox, Frame, Layout, Modal, RichText, ThemePreference, Ui,
 };
 
 use crate::{app_icon, config::AppTheme};
 
 use super::{
-    design::{animation_seconds, Palette, CONTROL_HEIGHT, GAP, SECTION_PADDING, SECTION_RADIUS},
+    design::{
+        self, animation_seconds, apply_visuals, heading, metadata, Palette, CONTROL_HEIGHT, GAP,
+        SECTION_PADDING, SECTION_RADIUS,
+    },
     live::{LiveDevice, LiveLevel, LiveReading},
     management::{CleanupKind, DashboardBackend},
     model::{DashboardData, DashboardInventoryDevice},
@@ -85,17 +87,12 @@ pub(super) fn open_dashboard_window(
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             let animation = animation_seconds();
-            install_heading_font(ctx);
+            design::install_typography(ctx);
             ctx.all_styles_mut(|style| {
                 style.animation_time = animation;
                 style.spacing.item_spacing = egui::vec2(GAP as f32, GAP as f32);
                 style.spacing.interact_size.y = CONTROL_HEIGHT as f32;
                 style.spacing.button_padding = egui::vec2(12.0, 4.0);
-                for text_style in [egui::TextStyle::Body, egui::TextStyle::Button] {
-                    style
-                        .text_styles
-                        .insert(text_style, egui::FontId::proportional(14.0));
-                }
             });
             let contrast = Palette::system_contrast();
             apply_visuals(ctx, contrast);
@@ -386,7 +383,7 @@ impl Dashboard {
             |ui| {
                 let brand = ui.horizontal(|ui| {
                     assets::Icon::Brand.show(ui, 25.0, Color32::WHITE);
-                    ui.label(analytics::heading(ui, "Volty", 21.0));
+                    ui.label(heading("Volty", 21.0));
                 });
                 chrome::drag(brand.response.interact(chrome::DRAG_SENSE));
                 if !compact {
@@ -420,15 +417,11 @@ impl Dashboard {
                             && self.live.is_some()
                             && ui.available_width() >= 160.0
                         {
-                            ui.label(
-                                RichText::new(if self.preview_theme.is_some() {
-                                    "Monitoring · Demo"
-                                } else {
-                                    "Monitoring"
-                                })
-                                .weak()
-                                .size(11.0),
-                            );
+                            ui.label(metadata(if self.preview_theme.is_some() {
+                                "Monitoring · Demo"
+                            } else {
+                                "Monitoring"
+                            }));
                         }
                     }
                     let (_, drag) = ui.allocate_exact_size(
@@ -778,34 +771,6 @@ impl eframe::App for Dashboard {
     }
 }
 
-fn install_heading_font(ctx: &egui::Context) {
-    let Some(windows) = std::env::var_os("WINDIR") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(windows)
-        .join("Fonts")
-        .join("seguisb.ttf");
-    let Ok(data) = std::fs::read(path) else {
-        return;
-    };
-    let mut fonts = egui::FontDefinitions::default();
-    let family = egui::FontFamily::Name("Volty headings".into());
-    let name = "Segoe UI Semibold".to_owned();
-    fonts
-        .font_data
-        .insert(name.clone(), Arc::new(egui::FontData::from_owned(data)));
-    let mut fallback = fonts.families[&egui::FontFamily::Proportional].clone();
-    fallback.insert(0, name);
-    fonts.families.insert(family.clone(), fallback);
-    ctx.set_fonts(fonts);
-    ctx.all_styles_mut(|style| {
-        style.text_styles.insert(
-            egui::TextStyle::Heading,
-            egui::FontId::new(18.0, family.clone()),
-        );
-    });
-}
-
 fn apply_theme(ctx: &egui::Context, theme: AppTheme) {
     ctx.set_theme(match theme {
         AppTheme::System => ThemePreference::System,
@@ -875,68 +840,6 @@ fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
             content(ui)
         })
         .inner
-}
-
-fn apply_visuals(ctx: &egui::Context, contrast: Option<Palette>) {
-    let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
-    for theme in [egui::Theme::Light, egui::Theme::Dark] {
-        let dark = theme == egui::Theme::Dark;
-        let palette = contrast.unwrap_or_else(|| {
-            let mut palette = Palette::standard(dark);
-            if dark {
-                palette.canvas = [20, 26, 35];
-                palette.surface = [29, 37, 48];
-                palette.raised = [37, 47, 60];
-                palette.hover = [48, 61, 75];
-                palette.border = [56, 68, 82];
-                palette.text = [242, 245, 248];
-                palette.secondary = [184, 195, 207];
-                palette.accent = [57, 201, 237];
-            }
-            palette
-        });
-        let mut visual = if dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        visual.override_text_color = Some(color(palette.text));
-        visual.panel_fill = color(palette.canvas);
-        visual.window_fill = color(palette.surface);
-        visual.extreme_bg_color = color(palette.canvas);
-        visual.window_stroke = Stroke::new(1.0, color(palette.border));
-        visual.error_fg_color = color(palette.destructive);
-        visual.weak_text_color = Some(color(palette.secondary));
-        visual.hyperlink_color = color(palette.accent);
-        visual.selection.bg_fill = if contrast.is_some() {
-            color(palette.accent)
-        } else {
-            color(palette.accent).linear_multiply(0.24)
-        };
-        visual.selection.stroke.color = color(if contrast.is_some() {
-            palette.on_accent
-        } else {
-            palette.text
-        });
-        visual.widgets.noninteractive.fg_stroke.color = color(palette.secondary);
-        visual.widgets.inactive.bg_fill = color(palette.raised);
-        visual.widgets.noninteractive.bg_stroke.color = color(palette.border);
-        visual.widgets.inactive.weak_bg_fill = color(palette.raised);
-        for widget in [
-            &mut visual.widgets.inactive,
-            &mut visual.widgets.hovered,
-            &mut visual.widgets.active,
-        ] {
-            widget.fg_stroke.color = color(palette.text);
-            widget.bg_stroke = Stroke::new(1.0, color(palette.border));
-            widget.corner_radius = egui::CornerRadius::same(5);
-        }
-        visual.widgets.hovered.bg_fill = color(palette.hover);
-        visual.widgets.hovered.weak_bg_fill = color(palette.hover);
-        visual.widgets.active.bg_stroke.color = color(palette.accent);
-        visual.collapsing_header_frame = true;
-        ctx.set_visuals_of(theme, visual);
-    }
 }
 
 fn percent(value: Option<u8>) -> String {

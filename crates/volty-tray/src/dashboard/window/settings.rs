@@ -10,9 +10,13 @@ use windows_sys::Win32::{
     UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW},
 };
 
-use super::super::{management::SettingsData, model::DashboardSettings};
+use super::super::{
+    design::{description, emphasis, heading, medium, metadata, METADATA_SIZE},
+    management::SettingsData,
+    model::DashboardSettings,
+};
 use super::navigation;
-use super::{accent, analytics, card, platform, DashboardBackend, DashboardInventoryDevice, Page};
+use super::{accent, card, platform, DashboardBackend, DashboardInventoryDevice, Page};
 use crate::{
     config::{
         normalize_low_battery_thresholds, AppTheme, BatteryColorMap, DashboardSettingsUpdate,
@@ -405,7 +409,7 @@ impl Settings {
 
     fn index(&mut self, ui: &mut Ui, wide: bool) {
         if wide {
-            ui.label(RichText::new("SETTINGS").size(12.0).strong().weak());
+            ui.label(metadata("SETTINGS").font(medium(METADATA_SIZE)));
         }
         for (i, section) in SECTIONS.iter().enumerate() {
             let selected = self.section == i;
@@ -417,11 +421,9 @@ impl Settings {
         if wide {
             ui.add_space(18.0);
             ui.separator();
-            ui.label(
-                RichText::new("Preferences apply across Volty. Changes are saved explicitly.")
-                    .size(12.0)
-                    .weak(),
-            );
+            ui.label(metadata(
+                "Preferences apply across Volty. Changes are saved explicitly.",
+            ));
         }
     }
 
@@ -529,11 +531,7 @@ impl Settings {
                 } else if self.dirty() {
                     ui.label("Unsaved changes");
                 } else {
-                    ui.label(
-                        RichText::new("Your preferences are up to date.")
-                            .size(12.0)
-                            .weak(),
-                    );
+                    ui.label(metadata("Your preferences are up to date."));
                 }
             });
         });
@@ -547,7 +545,7 @@ impl Settings {
                     egui::Image::new((self.icons[i].id(), vec2(18.0, 18.0)))
                         .tint(ui.visuals().weak_text_color()),
                 );
-                ui.label(analytics::heading(ui, title, 18.0));
+                ui.label(heading(title, 18.0));
             })
             .response;
         if self.jump && self.section == i {
@@ -566,8 +564,10 @@ impl Settings {
             return;
         };
         ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(analytics::heading(ui, "Settings", 28.0));
-        ui.label(RichText::new("Customize battery alerts, appearance and how Volty runs.").weak());
+        ui.label(heading("Settings", 28.0));
+        ui.label(description(
+            "Customize battery alerts, appearance and how Volty runs.",
+        ));
         if let Some(error) = &draft.preferences.config_error {
             error_label(ui, error);
         }
@@ -700,7 +700,7 @@ impl Settings {
                 &mut String,
                 Option<(_, &mut String)>,
             )| {
-                ui.label(RichText::new(label).size(12.0).weak());
+                ui.label(metadata(label));
                 ui.horizontal(|ui| {
                     let rgb = validation::parse_hex_color(value);
                     let fill = rgb
@@ -730,11 +730,11 @@ impl Settings {
                 });
                 if let Some((label, threshold)) = threshold {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).size(12.0).weak());
+                        ui.label(metadata(label));
                         field(ui, threshold, label, "%", 58.0);
                     });
                 } else {
-                    ui.label(RichText::new("Green at 100%").size(12.0).weak());
+                    ui.label(metadata("Green at 100%"));
                 }
             };
             if ui.available_width() >= 540.0 {
@@ -755,11 +755,10 @@ impl Settings {
             ui.add_space(10.0);
             gradient(ui, self.colors);
             ui.separator();
-            ui.label(RichText::new("Live icon preview").strong());
-            ui.label(
-                RichText::new("Drag to simulate a battery level without changing your settings.")
-                    .weak(),
-            );
+            ui.label(emphasis("Live icon preview"));
+            ui.label(description(
+                "Drag to simulate a battery level without changing your settings.",
+            ));
             self.preview(ui, &draft.preferences);
         });
     }
@@ -790,27 +789,20 @@ impl Settings {
                         .trailing_fill(true),
                 )
                 .on_hover_text("Preview battery level");
-                ui.label(
-                    RichText::new(format!("{}%", this.level))
-                        .size(23.0)
-                        .strong(),
-                );
+                ui.label(heading(format!("{}%", this.level), 23.0));
             });
             if let Some(icon) = this.previews.first() {
                 ui.horizontal(|ui| {
                     ui.image((icon.id(), vec2(56.0, 56.0)));
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · enlarged preview",
-                            validation::hex_color(this.colors.color_for(this.level))
-                        ))
-                        .weak(),
-                    );
+                    ui.label(metadata(format!(
+                        "{} · enlarged preview",
+                        validation::hex_color(this.colors.color_for(this.level))
+                    )));
                 });
             }
         };
         let taskbars = |this: &Self, ui: &mut Ui| {
-            ui.label(RichText::new("Taskbar appearance").size(12.0).weak());
+            ui.label(metadata("Taskbar appearance"));
             for (index, light) in [false, true].into_iter().enumerate() {
                 let (bg, fg, label) = if light {
                     (
@@ -831,7 +823,7 @@ impl Settings {
                     .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(label).size(12.0).color(fg));
+                            ui.label(metadata(label).color(fg));
                             if let Some(icon) = this.previews.get(index + 1) {
                                 ui.image((icon.id(), vec2(23.0, 23.0)));
                             }
@@ -1091,14 +1083,14 @@ fn row(ui: &mut Ui, name: &str, description: &str, control: impl FnOnce(&mut Ui)
 pub(super) fn responsive_row(
     ui: &mut Ui,
     name: &str,
-    description: &str,
+    detail: &str,
     control_width: f32,
     control: impl FnOnce(&mut Ui),
 ) {
     let label = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(RichText::new(name).strong());
-        ui.label(RichText::new(description).size(13.0).weak());
+        ui.label(emphasis(name));
+        ui.label(description(detail));
     };
     let label_width = ui.available_width() - control_width - ui.spacing().item_spacing.x;
     if label_width < 170.0 {
@@ -1128,7 +1120,7 @@ pub(super) fn field(ui: &mut Ui, value: &mut String, name: &str, suffix: &str, w
     ui.horizontal(|ui| {
         let rtl = ui.layout().prefer_right_to_left();
         if rtl && !suffix.is_empty() {
-            ui.label(RichText::new(suffix).size(12.0).weak());
+            ui.label(metadata(suffix));
         }
         let response = ui.add_sized(
             vec2(width, 34.0),
@@ -1137,7 +1129,7 @@ pub(super) fn field(ui: &mut Ui, value: &mut String, name: &str, suffix: &str, w
                 .hint_text(name),
         );
         if !rtl && !suffix.is_empty() {
-            ui.label(RichText::new(suffix).size(12.0).weak());
+            ui.label(metadata(suffix));
         }
         response.on_hover_text(name);
     });
@@ -1184,7 +1176,7 @@ pub(super) fn toggle(ui: &mut Ui, enabled: &mut bool, name: &str) {
         rect.left_center() + vec2(48.0, 0.0),
         egui::Align2::LEFT_CENTER,
         if *enabled { "On" } else { "Off" },
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(METADATA_SIZE),
         ui.visuals().text_color(),
     );
 }
@@ -1203,7 +1195,7 @@ fn gradient(ui: &mut Ui, colors: BatteryColorMap) {
             Color32::from_rgb(r, g, b),
         );
     }
-    let font = egui::FontId::proportional(11.0);
+    let font = egui::FontId::proportional(METADATA_SIZE);
     let color = ui.visuals().weak_text_color();
     let mut last = 0.0_f32;
     for (percent, align) in [

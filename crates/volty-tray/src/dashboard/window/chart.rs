@@ -8,7 +8,10 @@ use eframe::egui::{
 };
 
 use super::{
-    super::model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS, SECONDS_PER_DAY},
+    super::{
+        design::{semibold, METADATA_SIZE},
+        model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS, SECONDS_PER_DAY},
+    },
     assets::Icon,
     duration, percent, platform,
 };
@@ -634,7 +637,7 @@ impl Plot<'_> {
                 pos2(future + 8.0, plot.top() - 3.0),
                 Align2::LEFT_BOTTOM,
                 "FORECAST",
-                FontId::proportional(10.0),
+                FontId::proportional(METADATA_SIZE),
                 label,
             );
             if future > plot.left() + 70.0 {
@@ -642,7 +645,7 @@ impl Plot<'_> {
                     pos2(future - 5.0, plot.top() - 3.0),
                     Align2::RIGHT_BOTTOM,
                     "Latest readings",
-                    FontId::proportional(11.0),
+                    FontId::proportional(METADATA_SIZE),
                     label,
                 );
             }
@@ -661,7 +664,7 @@ impl Plot<'_> {
                 pos2(plot.left() - 8.0, y(level)),
                 Align2::RIGHT_CENTER,
                 format!("{level}%"),
-                FontId::proportional(11.0),
+                FontId::proportional(METADATA_SIZE),
                 label,
             );
         }
@@ -689,7 +692,7 @@ impl Plot<'_> {
                     pos2(plot.right() + 4.0, label_y),
                     Align2::LEFT_CENTER,
                     format!("{level}%"),
-                    FontId::proportional(11.0),
+                    FontId::proportional(METADATA_SIZE),
                     color,
                 );
                 previous_y = label_y;
@@ -761,10 +764,11 @@ impl Plot<'_> {
                             Stroke::new(1.25, ui.visuals().window_fill),
                         );
                         if series.device.identity == self.focused.device.identity {
-                            let mut font = egui::TextStyle::Heading.resolve(ui.style());
-                            font.size = 12.0;
-                            let text =
-                                painter.layout_no_wrap(format!("{level}%"), font, series.color);
+                            let text = painter.layout_no_wrap(
+                                format!("{level}%"),
+                                semibold(METADATA_SIZE),
+                                series.color,
+                            );
                             let size = text.size() + vec2(10.0, 4.0);
                             let left = (center.x - size.x - 7.0)
                                 .clamp(plot.left() + 2.0, plot.right() - size.x - 2.0);
@@ -823,7 +827,7 @@ impl Plot<'_> {
                         projection.series.device.name,
                         platform::chart_date(at, range.end - range.start <= SECONDS_PER_DAY)
                     ),
-                    FontId::proportional(10.0),
+                    FontId::proportional(METADATA_SIZE),
                     color,
                 );
             }
@@ -834,7 +838,7 @@ impl Plot<'_> {
                 pos2(x(at), plot.bottom() + 6.0),
                 Align2::CENTER_TOP,
                 tick,
-                FontId::proportional(12.0),
+                FontId::proportional(METADATA_SIZE),
                 label,
             );
         }
@@ -919,7 +923,7 @@ impl Plot<'_> {
                 name,
                 egui::Label::new(
                     egui::RichText::new(&series.device.name)
-                        .size(11.0)
+                        .size(METADATA_SIZE)
                         .color(series.color),
                 )
                 .truncate(),

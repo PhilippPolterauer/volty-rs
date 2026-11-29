@@ -12,7 +12,12 @@ use eframe::egui::{
 use crate::config::BatteryColorMap;
 
 use super::{
-    super::model::{DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
+    super::{
+        design::{
+            description, emphasis, heading, medium, metadata as caption, semibold, METADATA_SIZE,
+        },
+        model::{DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
+    },
     accent,
     assets::Icon,
     canvas,
@@ -437,7 +442,7 @@ impl HistoryView {
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(egui::Label::new(heading(ui, row.name, 24.0)).truncate());
+                ui.add(egui::Label::new(heading(row.name, 24.0)).truncate());
                 let details = if focus_index.is_some() {
                     format!(
                         "{} · Last reading {}",
@@ -604,7 +609,7 @@ impl HistoryView {
                     ui.set_min_height((height - 30.0).max(0.0));
                 }
                 ui.horizontal(|ui| {
-                    ui.label(heading(ui, "Devices", 16.0));
+                    ui.label(heading("Devices", 16.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let count = rows
                             .iter()
@@ -649,7 +654,9 @@ impl HistoryView {
                         (height - 120.0).max(80.0)
                     })
                     .show(ui, cards);
-                ui.label(caption("Select a device to focus it. Check it to compare."));
+                ui.label(description(
+                    "Select a device to focus it. Check it to compare.",
+                ));
             });
     }
 
@@ -684,9 +691,7 @@ impl HistoryView {
                                     if let Some(icon) = row.icon {
                                         icon.show(ui, 15.0, navigation::icon_color(ui, active));
                                     }
-                                    ui.add(
-                                        egui::Label::new(heading(ui, row.name, 12.0)).truncate(),
-                                    );
+                                    ui.add(egui::Label::new(heading(row.name, 12.0)).truncate());
                                 });
                                 ui.add(egui::Label::new(caption(row.connection)).truncate());
                             },
@@ -707,7 +712,7 @@ impl HistoryView {
                     .inner;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(heading(ui, &row.level_label, 16.0).color(color));
+                    ui.label(heading(&row.level_label, 16.0).color(color));
                     if row.level.is_some() {
                         Icon::Battery.show(ui, 14.0, color);
                     }
@@ -820,7 +825,7 @@ impl HistoryView {
         ui.spacing_mut().item_spacing.y = 6.0;
         let active = self.projections(visible, now).len();
         ui.horizontal(|ui| {
-            ui.label(heading(ui, "Battery trend", 16.0));
+            ui.label(heading("Battery trend", 16.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("View", |ui| {
                     if ui
@@ -852,16 +857,16 @@ impl HistoryView {
                         ui.spacing_mut().interact_size.y = 19.0;
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
-                            ui.label(heading(ui, "Forecasts", 13.0));
+                            ui.label(heading("Forecasts", 13.0));
                             if ui.button("Hide all").clicked() {
                                 self.forecasts.clear();
                             }
                         });
-                        ui.label(caption("Models for visible devices. Off by default."));
+                        ui.label(description("Models for visible devices. Off by default."));
                         ui.checkbox(&mut self.show_fit, "Historical calculation lines");
                         for &series in visible {
                             ui.separator();
-                            ui.label(heading(ui, &series.device.name, 13.0).color(series.color));
+                            ui.label(heading(&series.device.name, 13.0).color(series.color));
                             let mut has_model = false;
                             for (model, fit) in series.chart.forecasts.into_iter().enumerate() {
                                 if let Some(fit) = fit.filter(|fit| forecast_available(*fit, now)) {
@@ -1010,7 +1015,7 @@ impl HistoryView {
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.label(heading(ui, "Activity", 12.0));
+            ui.label(heading("Activity", 12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (label, color) in [
@@ -1123,7 +1128,7 @@ impl HistoryView {
                     } else {
                         "At cursor"
                     };
-                    ui.label(heading(ui, state, 12.0));
+                    ui.label(heading(state, 12.0));
                     ui.label(caption(platform::exact_date(at)));
                 } else {
                     ui.add(egui::Label::new(caption("Hover to inspect · Click to pin")).truncate());
@@ -1168,7 +1173,7 @@ impl HistoryView {
                         );
                     for series in ordered {
                         ui.horizontal(|ui| {
-                            ui.label(heading(ui, &series.device.name, 12.0).color(series.color));
+                            ui.label(heading(&series.device.name, 12.0).color(series.color));
                             let reading = chart::reading_at(*series, at);
                             ui.add(egui::Label::new(caption(&reading)).truncate())
                                 .on_hover_text(reading);
@@ -1225,7 +1230,7 @@ impl HistoryView {
                     .inner_margin(egui::Margin::symmetric(16, 9))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(heading(ui, "Readings", 13.0));
+                            ui.label(heading("Readings", 13.0));
                             row_badge = Some(ui.painter().add(egui::Shape::Noop));
                             let count_rect = ui.allocate_space(vec2(66.0, 24.0)).1;
                             ComboBox::from_id_salt("analytics-readings-filter")
@@ -1330,7 +1335,7 @@ impl HistoryView {
                 if let Some(index) = row_badge {
                     let galley = painter.layout_no_wrap(
                         format!("{} rows", slice.len()),
-                        egui::FontId::proportional(11.0),
+                        egui::FontId::proportional(METADATA_SIZE),
                         ui.visuals().weak_text_color(),
                     );
                     let rect = Rect::from_min_size(
@@ -1387,7 +1392,11 @@ impl HistoryView {
                             label.to_owned()
                         };
                         if header_ui
-                            .add(Button::new(caption(label)).frame(false).truncate())
+                            .add(
+                                Button::new(caption(label).font(medium(METADATA_SIZE)))
+                                    .frame(false)
+                                    .truncate(),
+                            )
                             .clicked()
                         {
                             if self.sort_column == index {
@@ -1620,7 +1629,7 @@ impl HistoryView {
                                     device_data.name,
                                     source(&device_data.identity)
                                 )),
-                                RichText::new(percent(point.p)).strong(),
+                                emphasis(percent(point.p)),
                                 RichText::new(chart::voltage(point.v)),
                                 RichText::new(if point.c { "Yes" } else { "No" }),
                                 RichText::new(if compact && point.c {
@@ -1647,7 +1656,7 @@ impl HistoryView {
                                     cell.min.x += 12.0;
                                 }
                                 cell_ui(ui, cell).add(
-                                    egui::Label::new(label.size(12.0))
+                                    egui::Label::new(label.size(METADATA_SIZE))
                                         .truncate()
                                         .sense(Sense::empty()),
                                 );
@@ -1918,19 +1927,16 @@ fn state_label(ui: &mut Ui, row: &DeviceRow<'_>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             Icon::Bolt.show(ui, 12.0, color);
-            ui.label(caption("Charging").size(10.0).color(color));
+            ui.label(caption("Charging").color(color));
         });
     } else {
-        ui.label(
-            caption(if row.discharging {
-                "Discharging"
-            } else if row.level.is_some() {
-                "No trend"
-            } else {
-                source(row.identity)
-            })
-            .size(10.0),
-        );
+        ui.label(caption(if row.discharging {
+            "Discharging"
+        } else if row.level.is_some() {
+            "No trend"
+        } else {
+            source(row.identity)
+        }));
     }
 }
 
@@ -1988,9 +1994,7 @@ fn summary(
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.spacing_mut().interact_size.y = 14.0;
                                 ui.add_space(25.0);
-                                ui.add(
-                                    egui::Label::new(heading(ui, "Battery level", 13.0)).truncate(),
-                                );
+                                ui.add(egui::Label::new(heading("Battery level", 13.0)).truncate());
                                 state_label(ui, row);
                             });
                             return;
@@ -2006,7 +2010,7 @@ fn summary(
                             ui.add_space(if value.is_some() { 13.0 } else { 25.0 });
                             ui.add(egui::Label::new(caption(title)).truncate());
                             if let Some(value) = value {
-                                ui.add(egui::Label::new(heading(ui, value, 22.0)).truncate());
+                                ui.add(egui::Label::new(heading(value, 22.0)).truncate());
                                 ui.add(egui::Label::new(caption(detail)).truncate())
                                     .on_hover_text(detail);
                             } else {
@@ -2094,31 +2098,27 @@ fn battery_indicator(ui: &mut Ui, row: &DeviceRow<'_>, colors: BatteryColorMap) 
             color,
         );
     }
-    let mut font = egui::TextStyle::Heading.resolve(ui.style());
-    font.size = 23.0;
     painter.text(
         center + vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
         &row.level_label,
-        font,
+        semibold(23.0),
         visuals.text_color(),
     );
 }
 
 fn outlook(ui: &mut Ui, forecasts: &[Projection<'_>], now: i64) {
     panel(ui, 12, |ui| {
-        ui.label(heading(ui, "Forecast outlook", 16.0));
+        ui.label(heading("Forecast outlook", 16.0));
         ui.label(caption("Automatic endpoint · per source"));
         let row = |ui: &mut Ui, projection: Projection<'_>| {
             let fit = projection.fit;
             let Some(end) = fit.eta() else { return };
             let color = projection.color(ui);
             ui.separator();
-            ui.label(
-                heading(ui, &projection.series.device.name, 13.0).color(projection.series.color),
-            );
+            ui.label(heading(&projection.series.device.name, 13.0).color(projection.series.color));
             ui.label(caption(projection.name()).color(color));
-            ui.label(heading(ui, duration(end - now), 21.0).color(color));
+            ui.label(heading(duration(end - now), 21.0).color(color));
             let endpoint = if fit.latest.c { "Full" } else { "Empty" };
             ui.label(caption(format!(
                 "{endpoint} · {}",
@@ -2197,16 +2197,6 @@ pub(super) fn battery_bar(ui: &mut Ui, width: f32, level: Option<u8>, color: Col
         );
         ui.painter().rect_filled(fill, 2, color);
     }
-}
-
-pub(super) fn heading(ui: &Ui, text: impl Into<String>, size: f32) -> RichText {
-    let mut font = egui::TextStyle::Heading.resolve(ui.style());
-    font.size = size;
-    RichText::new(text.into()).font(font).strong()
-}
-
-fn caption(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).size(11.0).weak()
 }
 
 fn source(identity: &str) -> &'static str {
