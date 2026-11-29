@@ -6,6 +6,6 @@ Volty runs in the Windows system tray and shows your device’s battery level at
 
 It’s a hobby project, so device compatibility is best-effort—I’d love to hear what devices you try it with and what you think.
 
-- **GitHub:** https://github.com/PhilippPolterauer/volty-rs
-- **Download:** https://github.com/PhilippPolterauer/volty-rs/releases/latest
-- **Docs:** https://philipppolterauer.github.io/volty-rs/
+- **GitHub:** https://github.com/polterbytes/volty-rs
+- **Download:** https://github.com/polterbytes/volty-rs/releases/latest
+- **Docs:** https://polterbytes.github.io/volty-rs/

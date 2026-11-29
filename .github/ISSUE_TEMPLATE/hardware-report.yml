@@ -80,7 +80,7 @@ body:
         Review the capture before sharing it. After submitting this form, drag
         the `.volty.jsonl` file into the comment box on the issue to attach it.
         Do not paste the file contents into the form. See the
-        [hardware capture guide](https://github.com/PhilippPolterauer/volty-rs/blob/main/docs/hardware-capture.md)
+        [hardware capture guide](https://github.com/polterbytes/volty-rs/blob/main/docs/hardware-capture.md)
         for what is recorded and what is deliberately left out.
 
   - type: checkboxes

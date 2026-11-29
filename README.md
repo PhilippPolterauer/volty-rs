@@ -13,13 +13,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PhilippPolterauer/volty-rs/releases/latest">Download for Windows</a> ·
-  <a href="https://philipppolterauer.github.io/volty-rs/">Documentation</a>
+  <a href="https://github.com/polterbytes/volty-rs/releases/latest">Download for Windows</a> ·
+  <a href="https://polterbytes.github.io/volty-rs/">Documentation</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/PhilippPolterauer/volty-rs/releases/latest"><img src="https://img.shields.io/github/v/release/PhilippPolterauer/volty-rs" alt="Latest release"></a>
-  <a href="https://github.com/PhilippPolterauer/volty-rs/actions/workflows/ci.yml"><img src="https://github.com/PhilippPolterauer/volty-rs/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/polterbytes/volty-rs/releases/latest"><img src="https://img.shields.io/github/v/release/polterbytes/volty-rs" alt="Latest release"></a>
+  <a href="https://github.com/polterbytes/volty-rs/actions/workflows/ci.yml"><img src="https://github.com/polterbytes/volty-rs/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
@@ -42,7 +42,7 @@ Volty supports **Windows 10 version 2004 (build 19041) or later and Windows 11**
 on x64 PCs.
 
 - **Microsoft Store** handles installation and updates. [Get Volty](https://apps.microsoft.com/detail/9np6xlpqmd7b)
-- **Standalone** runs without an installer. Download the `Volty-v*-x86_64-pc-windows-msvc.exe` release asset and open it. [Latest release](https://github.com/PhilippPolterauer/volty-rs/releases/latest)
+- **Standalone** runs without an installer. Download the `Volty-v*-x86_64-pc-windows-msvc.exe` release asset and open it. [Latest release](https://github.com/polterbytes/volty-rs/releases/latest)
 
 The standalone EXE requires the x64 Microsoft Visual C++ Redistributable.
 Other apps and games often install it, so it may already be on your PC.

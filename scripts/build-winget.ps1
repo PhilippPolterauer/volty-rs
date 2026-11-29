@@ -6,7 +6,7 @@ param(
     [string]$Version,
 
     [ValidatePattern('^[\w.-]+/[\w.-]+$')]
-    [string]$Repository = 'PhilippPolterauer/volty-rs'
+    [string]$Repository = 'polterbytes/volty-rs'
 )
 
 Set-StrictMode -Version Latest
@@ -22,10 +22,10 @@ if ($binaryVersion -ne $Version) {
     throw "Managed executable version '$binaryVersion' does not match WinGet version '$Version'."
 }
 
-$packageId = 'PhilippPolterauer.Volty'
+$packageId = 'Polterbytes.Volty'
 $releaseUrl = "https://github.com/$Repository/releases"
 $dist = Join-Path $root 'dist'
-$manifestDir = Join-Path $dist "winget/manifests/p/PhilippPolterauer/Volty/$Version"
+$manifestDir = Join-Path $dist "winget/manifests/p/Polterbytes/Volty/$Version"
 $installerName = "Volty-v$Version-winget-x64.zip"
 $installer = Join-Path $dist $installerName
 $manifestArchive = Join-Path $dist "Volty-v$Version-winget-manifests.zip"
@@ -70,8 +70,8 @@ Set-Content -LiteralPath (Join-Path $manifestDir "$packageId.locale.en-US.yaml")
 # yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
 $header
 PackageLocale: en-US
-Publisher: Philipp Polterauer
-PublisherUrl: https://github.com/PhilippPolterauer
+Publisher: Polterbytes
+PublisherUrl: https://github.com/polterbytes
 PackageName: Volty
 PackageUrl: https://github.com/$Repository
 PublisherSupportUrl: https://github.com/$Repository/issues

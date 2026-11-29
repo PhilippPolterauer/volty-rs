@@ -3,11 +3,11 @@
 ## Download a release
 
 Download the latest
-[Volty release](https://github.com/PhilippPolterauer/volty-rs/releases/latest).
+[Volty release](https://github.com/polterbytes/volty-rs/releases/latest).
 For a standard 64-bit Windows PC, choose
 `Volty-vX.Y.Z-x86_64-pc-windows-msvc.exe`. The matching `.sha256` file contains
-the executable's SHA-256 checksum. Volty is a standalone executable; no
-installer or additional runtime file is needed.
+the executable's SHA-256 checksum. The standalone executable requires the
+[x64 Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
 
 Save the executable where you want to keep it, then double-click it. Volty
 starts in the Windows notification area. To start it automatically when you
@@ -27,12 +27,12 @@ confirmation.
 Once the package is listed in the WinGet community source, install it with:
 
 ```powershell
-winget install --id PhilippPolterauer.Volty --exact --source winget
+winget install --id Polterbytes.Volty --exact --source winget
 volty
 ```
 
 Quit Volty from the tray before running
-`winget upgrade --id PhilippPolterauer.Volty --exact --source winget`. WinGet
+`winget upgrade --id Polterbytes.Volty --exact --source winget`. WinGet
 installs the portable executable for your Windows user and handles upgrades.
 
 ## Microsoft Store

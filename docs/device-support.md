@@ -51,5 +51,5 @@ Service, or usable vendor command.
 
 To report a device, save and review a local [hardware capture](hardware-capture.md),
 then attach it to a
-[Hardware report](https://github.com/PhilippPolterauer/volty-rs/issues/new?template=hardware-report.yml).
+[Hardware report](https://github.com/polterbytes/volty-rs/issues/new?template=hardware-report.yml).
 For implementation details, see [HID support and adding devices](hid-battery-support.md).
