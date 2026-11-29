@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Windows system tray application for Volty"
+repository = "https://github.com/polterbytes/volty-rs"
 
 [features]
 default = ["bluetooth", "self-update"]
