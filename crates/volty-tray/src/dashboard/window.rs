@@ -320,53 +320,64 @@ impl Dashboard {
     }
 
     fn header(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let brand = ui.horizontal(|ui| {
-                assets::Icon::Brand.show(ui, 25.0, Color32::WHITE);
-                ui.label(analytics::heading(ui, "Volty", 21.0));
-            });
-            chrome::drag(brand.response.interact(chrome::DRAG_SENSE));
-            ui.add_space(12.0);
-            for (page, label) in [
-                (Page::History, "Battery history"),
-                (Page::Manage, "Manage data"),
-                (Page::Settings, "Settings"),
-                (Page::About, "About"),
-            ] {
-                if ui.add(analytics::tab(self.page == page, label)).clicked() {
-                    self.navigate(page);
+        let width = ui.available_width();
+        let compact = width < 720.0;
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, chrome::HEADER_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let brand = ui.horizontal(|ui| {
+                    assets::Icon::Brand.show(ui, 25.0, Color32::WHITE);
+                    ui.label(analytics::heading(ui, "Volty", 21.0));
+                });
+                chrome::drag(brand.response.interact(chrome::DRAG_SENSE));
+                if !compact {
+                    ui.add_space(8.0);
                 }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                chrome::controls(ui);
-                if matches!(self.page, Page::History | Page::Manage) {
-                    if ui.button("Refresh").clicked() {
-                        self.status = None;
-                        self.artifacts_pending |= self.page == Page::Manage;
-                        self.refresh();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (page, label) in [
+                        (Page::History, "Battery history"),
+                        (Page::Manage, "Manage data"),
+                        (Page::Settings, "Settings"),
+                        (Page::About, "About"),
+                    ] {
+                        if chrome::tab(ui, label, self.page == page, compact).clicked() {
+                            self.navigate(page);
+                        }
                     }
-                    if self.page == Page::History
-                        && self.live.is_some()
-                        && ui.available_width() >= 160.0
-                    {
-                        ui.label(
-                            RichText::new(if self.preview_theme.is_some() {
-                                "Monitoring · Demo"
-                            } else {
-                                "Monitoring"
-                            })
-                            .weak()
-                            .size(11.0),
-                        );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    chrome::controls(ui);
+                    if matches!(self.page, Page::History | Page::Manage) {
+                        if ui.button("Refresh").clicked() {
+                            self.status = None;
+                            self.artifacts_pending |= self.page == Page::Manage;
+                            self.refresh();
+                        }
+                        if self.page == Page::History
+                            && self.live.is_some()
+                            && ui.available_width() >= 160.0
+                        {
+                            ui.label(
+                                RichText::new(if self.preview_theme.is_some() {
+                                    "Monitoring · Demo"
+                                } else {
+                                    "Monitoring"
+                                })
+                                .weak()
+                                .size(11.0),
+                            );
+                        }
                     }
-                }
-                let (_, drag) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), CONTROL_HEIGHT as f32),
-                    chrome::DRAG_SENSE,
-                );
-                chrome::drag(drag);
-            });
-        });
+                    let (_, drag) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), CONTROL_HEIGHT as f32),
+                        chrome::DRAG_SENSE,
+                    );
+                    chrome::drag(drag);
+                });
+            },
+        );
 
         if self.page == Page::About {
             return;
@@ -654,7 +665,7 @@ impl eframe::App for Dashboard {
             ui.set_min_size(ui.available_size());
             ui.spacing_mut().item_spacing.y = 0.0;
             Frame::new()
-                .inner_margin(egui::Margin::symmetric(16, 10))
+                .inner_margin(egui::Margin::symmetric(16, 0))
                 .show(ui, |ui| self.header(ui));
             ui.separator();
             match self.page {

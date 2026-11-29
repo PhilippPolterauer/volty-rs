@@ -6,7 +6,7 @@ use std::{
 
 use eframe::egui::{
     self, pos2, vec2, Align, Button, Color32, ComboBox, Frame, Layout, Rect, RichText, ScrollArea,
-    Sense, Stroke, Ui, Widget,
+    Sense, Stroke, Ui,
 };
 
 use super::{
@@ -158,27 +158,6 @@ struct DeviceRow<'a> {
     charging: bool,
     discharging: bool,
     icon: Option<Icon>,
-}
-
-pub(super) fn tab(active: bool, label: &'static str) -> impl Widget {
-    move |ui: &mut Ui| {
-        let response = ui.add(
-            Button::new(RichText::new(label).color(if active {
-                ui.visuals().text_color()
-            } else {
-                ui.visuals().weak_text_color()
-            }))
-            .frame(false),
-        );
-        if active {
-            ui.painter().hline(
-                response.rect.x_range(),
-                response.rect.bottom() + 7.0,
-                Stroke::new(2.0, accent(ui)),
-            );
-        }
-        response
-    }
 }
 
 impl Dashboard {
