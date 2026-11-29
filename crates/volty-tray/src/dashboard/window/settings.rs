@@ -408,24 +408,7 @@ impl Settings {
         }
         for (i, section) in SECTIONS.iter().enumerate() {
             let selected = self.section == i;
-            let label = egui::Button::image_and_text(
-                egui::Image::new((self.icons[i].id(), vec2(18.0, 18.0))).tint(if selected {
-                    accent(ui)
-                } else {
-                    ui.visuals().weak_text_color()
-                }),
-                *section,
-            )
-            .selected(selected)
-            .frame(selected);
-            if ui
-                .add(if wide {
-                    label.min_size(vec2(188.0, 40.0))
-                } else {
-                    label
-                })
-                .clicked()
-            {
+            if section_item(ui, section, self.icons[i].id(), selected, wide).clicked() {
                 self.section = i;
                 self.jump = true;
             }
@@ -1022,6 +1005,90 @@ fn choices(ui: &mut Ui, id: &str, value: &mut String, options: &[(&str, &str)]) 
                 ui.selectable_value(value, key.into(), label);
             }
         });
+}
+
+fn section_item(
+    ui: &mut Ui,
+    label: &str,
+    icon: egui::TextureId,
+    selected: bool,
+    wide: bool,
+) -> egui::Response {
+    let icon_size = 18.0;
+    let gap = 8.0;
+    let inset = 12.0;
+    let foreground = ui.visuals().text_color();
+    let text = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        foreground,
+    );
+    let width = if wide {
+        ui.available_width()
+    } else {
+        text.size().x + icon_size + gap + inset * 2.0
+    };
+    let height = if wide {
+        40.0
+    } else {
+        super::CONTROL_HEIGHT as f32
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    let visuals = ui.visuals();
+    let accent = accent(ui);
+    let radius = visuals.widgets.inactive.corner_radius;
+    let painter = ui.painter();
+    if selected {
+        let surface = visuals.window_fill;
+        painter.rect(
+            rect,
+            radius,
+            surface.lerp_to_gamma(accent, 0.09),
+            egui::Stroke::new(1.0, visuals.window_stroke.color.lerp_to_gamma(accent, 0.5)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                rect.left_top() + vec2(1.0, 5.0),
+                vec2(3.0, rect.height() - 10.0),
+            ),
+            2,
+            accent,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(rect, radius, visuals.widgets.hovered.weak_bg_fill);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(2.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_rect = egui::Rect::from_center_size(
+        rect.left_center() + vec2(inset + icon_size * 0.5, 0.0),
+        vec2(icon_size, icon_size),
+    );
+    egui::Image::new((icon, icon_rect.size()))
+        .tint(if selected {
+            accent
+        } else {
+            visuals.weak_text_color()
+        })
+        .paint_at(ui, icon_rect);
+    painter.galley(
+        egui::pos2(
+            icon_rect.right() + gap,
+            rect.center().y - text.size().y * 0.5,
+        ),
+        text,
+        foreground,
+    );
+    response
 }
 
 fn group(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
