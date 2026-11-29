@@ -157,6 +157,7 @@ struct DeviceRow<'a> {
     level: Option<u8>,
     level_label: String,
     index: Option<usize>,
+    connection: &'static str,
     charging: bool,
     discharging: bool,
     icon: Option<Icon>,
@@ -194,6 +195,11 @@ impl Dashboard {
                 identity: &device.identity,
                 name: &device.name,
                 index,
+                connection: if device.reading.is_some() {
+                    "Online"
+                } else {
+                    "Detected"
+                },
                 charging: device
                     .reading
                     .map(|reading| reading.charging)
@@ -223,6 +229,11 @@ impl Dashboard {
                         identity: &device.identity,
                         name: &device.name,
                         index: Some(index),
+                        connection: if device.online {
+                            "Recently seen"
+                        } else {
+                            "Offline"
+                        },
                         charging: device.charging && device.online,
                         discharging: snapshot.as_ref().is_some_and(|snapshot| {
                             snapshot.charts[index].forecasts[..2]
@@ -242,6 +253,7 @@ impl Dashboard {
                         identity: &item.identity,
                         name: &item.name,
                         index: None,
+                        connection: "Not detected",
                         charging: false,
                         discharging: false,
                         icon: device_icon(&item.identity, &item.name),
@@ -399,7 +411,7 @@ impl HistoryView {
             });
             if let Some(index) = focused {
                 let row = &rows[index];
-                summary(ui, row, snapshot.battery_colors, None, None, now);
+                summary(ui, row, snapshot.battery_colors, None, now);
             }
             let paused = selected_inventory(&snapshot.data, focus.as_deref())
                 .is_some_and(|item| !item.history_recording_enabled);
@@ -451,14 +463,7 @@ impl HistoryView {
             .flatten()
             .copied()
             .find(|fit| forecast_available(*fit, now));
-        summary(
-            ui,
-            row,
-            snapshot.battery_colors,
-            fit,
-            focus_index.map(|_| reference.device.samples),
-            now,
-        );
+        summary(ui, row, snapshot.battery_colors, fit, now);
         if snapshot.data.window_days != *days {
             ui.horizontal(|ui| {
                 if loading {
@@ -644,9 +649,7 @@ impl HistoryView {
                         (height - 120.0).max(80.0)
                     })
                     .show(ui, cards);
-                ui.label(caption(
-                    "Check to compare. Select a device to focus its overview.",
-                ));
+                ui.label(caption("Select a device to focus it. Check it to compare."));
             });
     }
 
@@ -663,62 +666,57 @@ impl HistoryView {
         let background = ui.painter().add(egui::Shape::Noop);
         let inset = navigation::SIDEBAR_INSET;
         let item = Frame::new()
-            .inner_margin(egui::Margin::symmetric(inset as i8, 9))
+            .inner_margin(egui::Margin::symmetric(inset as i8, 8))
             .show(ui, |ui| {
                 let inner = (width - inset * 2.0).max(90.0);
                 ui.set_width(inner);
-                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                let toggle = ui
-                    .horizontal(|ui| {
-                        let name = format!("Show {} on the chart", row.name);
-                        if layer_toggle(ui, &mut visible, &name, None, None, row.index.is_some())
+                ui.spacing_mut().interact_size.y = 16.0;
+                ui.spacing_mut().item_spacing = vec2(7.0, 2.0);
+                let focus_target = ui
+                    .horizontal_top(|ui| {
+                        let target = ui.allocate_ui_with_layout(
+                            vec2(inner - 21.0, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(inner - 21.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    if let Some(icon) = row.icon {
+                                        icon.show(ui, 15.0, navigation::icon_color(ui, active));
+                                    }
+                                    ui.add(
+                                        egui::Label::new(heading(ui, row.name, 12.0)).truncate(),
+                                    );
+                                });
+                                ui.add(egui::Label::new(caption(row.connection)).truncate());
+                            },
+                        );
+                        let target = target.response.interact(Sense::click());
+                        target.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, active, row.name)
+                        });
+                        let name = format!("Compare {} on the chart", row.name);
+                        if comparison_checkbox(ui, &mut visible, &name, row.index.is_some())
                             .on_hover_text(name)
                             .changed()
                         {
                             self.set_visible(row.identity, visible);
                         }
-                        if let Some(icon) = row.icon {
-                            icon.show(ui, 18.0, navigation::icon_color(ui, active));
-                        }
-                        let level = ui.painter().layout_no_wrap(
-                            row.level_label.clone(),
-                            egui::FontId::proportional(12.0),
-                            color,
-                        );
-                        let leading = if row.icon.is_some() { 47.0 } else { 24.0 };
-                        let name_width = (inner - leading - level.size().x).max(12.0);
-                        let label = ui
-                            .allocate_ui_with_layout(
-                                vec2(name_width, 26.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_width(name_width);
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.spacing_mut().interact_size.y = 14.0;
-                                    let label = ui.add(
-                                        egui::Label::new(heading(ui, row.name, 12.0))
-                                            .truncate()
-                                            .sense(Sense::click()),
-                                    );
-                                    label.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::Role::Button,
-                                            true,
-                                            active,
-                                            row.name,
-                                        )
-                                    });
-                                    state_label(ui, row);
-                                    label.on_hover_text(row.name)
-                                },
-                            )
-                            .inner;
-                        ui.label(RichText::new(&row.level_label).color(color).size(12.0));
-                        label
+                        target.on_hover_text(row.name)
                     })
                     .inner;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(heading(ui, &row.level_label, 16.0).color(color));
+                    if row.level.is_some() {
+                        Icon::Battery.show(ui, 14.0, color);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        state_label(ui, row);
+                    });
+                });
                 battery_bar(ui, inner, row.level, color);
-                toggle
+                focus_target
             });
         ui.painter().set(
             background,
@@ -834,8 +832,11 @@ impl HistoryView {
                     }
                     ui.checkbox(&mut self.expanded, "Expand chart");
                     ui.checkbox(&mut self.selecting_interval, "Select interval");
-                    ui.checkbox(&mut self.bridge_gaps, "Bridge gaps")
-                        .on_hover_text("Dashed links mark unobserved intervals.");
+                    ui.separator();
+                    ui.checkbox(&mut self.charging, "Charging overlay");
+                    ui.checkbox(&mut self.thresholds, "Alert thresholds");
+                    ui.checkbox(&mut self.bridge_gaps, "Link gaps with dashed lines")
+                        .on_hover_text("Dashed links mark intervals with no measured readings.");
                 });
                 ComboBox::from_id_salt("analytics-forecast")
                     .width(106.0)
@@ -900,27 +901,18 @@ impl HistoryView {
                 for series in visible {
                     let mark = LegendMark::Line(series.color);
                     let (rect, _) =
-                        ui.allocate_exact_size(vec2(mark.width(), 12.0), Sense::hover());
+                        ui.allocate_exact_size(vec2(LegendMark::WIDTH, 12.0), Sense::hover());
                     mark.paint(ui, rect);
                     ui.label(caption(&series.device.name));
                 }
-                let muted = ui.visuals().weak_text_color();
-                layer_toggle(
-                    ui,
-                    &mut self.charging,
-                    "Charging overlay",
-                    Some("Charging"),
-                    Some(LegendMark::Bolt),
-                    true,
-                );
-                layer_toggle(
-                    ui,
-                    &mut self.thresholds,
-                    "Alert thresholds",
-                    Some("Thresholds"),
-                    Some(LegendMark::Dashed(muted)),
-                    true,
-                );
+                if self.bridge_gaps {
+                    let muted = ui.visuals().weak_text_color();
+                    let mark = LegendMark::Dashed(muted);
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(LegendMark::WIDTH, 12.0), Sense::hover());
+                    mark.paint(ui, rect);
+                    ui.label(caption("Unobserved gap"));
+                }
                 if self.show_fit && active > 0 {
                     ui.label(caption("Historical fit"));
                 }
@@ -1018,7 +1010,7 @@ impl HistoryView {
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.label(heading(ui, "Activity", 14.0));
+            ui.label(heading(ui, "Activity", 12.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (label, color) in [
@@ -1028,7 +1020,7 @@ impl HistoryView {
                             ui.visuals().weak_text_color().gamma_multiply(0.4),
                         ),
                         ("Charging", chart::CHARGING),
-                        ("Online (device color)", accent(ui)),
+                        ("Online", accent(ui)),
                     ] {
                         ui.label(caption(label));
                         let (rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
@@ -1037,15 +1029,20 @@ impl HistoryView {
                 });
             });
         });
-        let (activity_time, activity_hover) = plot.activity(
-            ui,
-            range,
-            &mut self.pinned,
-            hovered.or(self.table_hover),
-            self.interval,
-            &mut self.pinned_activity,
-            self.activity_hover.as_ref(),
-        );
+        let (activity_time, activity_hover) = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                plot.activity(
+                    ui,
+                    range,
+                    &mut self.pinned,
+                    hovered.or(self.table_hover),
+                    self.interval,
+                    &mut self.pinned_activity,
+                    self.activity_hover.as_ref(),
+                )
+            })
+            .inner;
         if self.activity_hover != activity_hover {
             self.activity_hover = activity_hover;
             ui.ctx().request_repaint();
@@ -1058,7 +1055,6 @@ impl HistoryView {
             visible,
             self.pinned.or(hovered).or(self.table_hover),
             &forecasts,
-            range,
         );
         if let Some(interval) = self.interval {
             ui.horizontal_wrapped(|ui| {
@@ -1083,7 +1079,6 @@ impl HistoryView {
         ((range, hovered), forecasts)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn inspector(
         &mut self,
         ui: &mut Ui,
@@ -1091,118 +1086,103 @@ impl HistoryView {
         visible: &[Series<'_>],
         at: Option<i64>,
         forecasts: &[Projection<'_>],
-        range: TimeRange,
     ) {
-        Frame::new()
-            .fill(sidebar_fill(ui))
-            .inner_margin(10)
-            .corner_radius(5)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.spacing_mut().interact_size.y = 22.0;
-                let activity = self.pinned_activity.clone().or_else(|| {
-                    self.activity_hover
-                        .clone()
-                        .filter(|_| self.pinned.is_none())
-                });
-                let session = activity
-                    .as_ref()
-                    .filter(|hit| hit.state == ActivityState::Charging && self.pinned.is_some())
-                    .map(|hit| hit.interval)
-                    .or_else(|| {
-                        self.pinned
-                            .filter(|_| self.pinned_activity.is_none())
-                            .and_then(|at| focused.chart.charging_at(at))
-                    });
-                ui.horizontal(|ui| {
+        let activity = self.pinned_activity.as_ref().or_else(|| {
+            self.activity_hover
+                .as_ref()
+                .filter(|_| self.pinned.is_none())
+        });
+        let session = activity
+            .filter(|hit| hit.state == ActivityState::Charging && self.pinned.is_some())
+            .map(|hit| hit.interval)
+            .or_else(|| {
+                self.pinned
+                    .filter(|_| self.pinned_activity.is_none())
+                    .and_then(|at| focused.chart.charging_at(at))
+            });
+        let interval = activity
+            .map(|hit| {
+                let summary = visible
+                    .iter()
+                    .find(|series| series.device.identity == hit.identity.as_ref())
+                    .map_or_else(
+                        || duration(hit.interval.end - hit.interval.start),
+                        |series| interval_details(*series, hit.interval, false),
+                    );
+                format!("{} · {summary}", hit.state.label())
+            })
+            .or_else(|| session.map(|session| interval_details(focused, session, false)));
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().interact_size.y = 20.0;
+            ui.horizontal(|ui| {
+                if let Some(at) = at {
                     let state = if self.pinned.is_some() {
                         "Pinned"
-                    } else if at.is_some() {
-                        "Inspecting"
                     } else {
-                        "Time inspector"
+                        "At cursor"
                     };
-                    ui.label(heading(ui, state, 13.0));
-                    ui.add(
-                        egui::Label::new(caption(
-                            at.map_or_else(|| focused.device.name.clone(), platform::exact_date),
-                        ))
-                        .truncate(),
-                    );
+                    ui.label(heading(ui, state, 12.0));
+                    ui.label(caption(platform::exact_date(at)));
+                } else {
+                    ui.add(egui::Label::new(caption("Hover to inspect · Click to pin")).truncate());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Readings ↓").clicked() {
+                        self.jump_to_readings = true;
+                        self.collapsed = false;
+                    }
                     if self.pinned.is_some() && ui.small_button("Unpin").clicked() {
                         self.pinned = None;
                         self.pinned_activity = None;
                     }
-                });
-                let details = if at.is_none() {
-                    "Hover over the chart or activity to inspect. Click to pin.".to_owned()
-                } else if let Some(hit) = activity {
-                    let summary = visible
-                        .iter()
-                        .find(|series| series.device.identity == hit.identity.as_ref())
-                        .map_or_else(
-                            || duration(hit.interval.end - hit.interval.start),
-                            |series| interval_details(*series, hit.interval, false),
-                        );
-                    format!("{} · {summary}", hit.state.label())
-                } else if let Some(session) = session {
-                    interval_details(focused, session, false)
-                } else {
-                    format!(
-                        "{} readings · {}",
-                        range.points(&focused.device.points).len(),
-                        online_summary(focused, range)
-                    )
-                };
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(caption(details)).truncate());
                     if let Some(session) = session {
-                        if ui.button("View session readings").clicked() {
+                        if ui.small_button("Session readings").clicked() {
                             self.show_interval_readings(session);
                         }
                     }
                 });
-                // Keep the Readings table anchored while inspector content changes.
-                let detail_height = 36.0;
-                ScrollArea::vertical()
-                    .id_salt("time-inspector")
-                    .max_height(detail_height)
-                    .min_scrolled_height(detail_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(at) = at {
-                            for label in forecasts
-                                .iter()
-                                .filter_map(|projection| projection.details(at, self.show_fit))
-                            {
-                                ui.add(egui::Label::new(caption(&label)).truncate())
-                                    .on_hover_text(label);
-                            }
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            for series in visible {
-                                let text = at.map_or_else(
-                                    || {
-                                        format!(
-                                            "{} readings",
-                                            range.points(&series.device.points).len()
-                                        )
-                                    },
-                                    |at| chart::reading_at(*series, at),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&series.device.name)
-                                            .size(12.0)
-                                            .color(series.color),
-                                    );
-                                    ui.add(egui::Label::new(caption(text)).truncate());
-                                });
-                            }
-                        });
-                    });
             });
+            // Keep the table anchored as the cursor moves between devices and intervals.
+            let detail_height = 30.0;
+            ScrollArea::vertical()
+                .id_salt("time-inspector")
+                .max_height(detail_height)
+                .min_scrolled_height(detail_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let Some(at) = at else { return };
+                    ui.spacing_mut().interact_size.y = 14.0;
+                    if let Some(interval) = interval {
+                        ui.add(egui::Label::new(caption(&interval)).truncate())
+                            .on_hover_text(interval);
+                    }
+                    let ordered = visible
+                        .iter()
+                        .filter(|series| series.index == focused.index)
+                        .chain(
+                            visible
+                                .iter()
+                                .filter(|series| series.index != focused.index),
+                        );
+                    for series in ordered {
+                        ui.horizontal(|ui| {
+                            ui.label(heading(ui, &series.device.name, 12.0).color(series.color));
+                            let reading = chart::reading_at(*series, at);
+                            ui.add(egui::Label::new(caption(&reading)).truncate())
+                                .on_hover_text(reading);
+                        });
+                    }
+                    for label in forecasts
+                        .iter()
+                        .filter_map(|projection| projection.details(at, self.show_fit))
+                    {
+                        ui.add(egui::Label::new(caption(&label)).truncate())
+                            .on_hover_text(label);
+                    }
+                });
+        });
     }
 
     fn show_interval_readings(&mut self, interval: TimeRange) {
@@ -1803,23 +1783,16 @@ fn reading_cells(rect: Rect, fractions: [f32; 7]) -> [Rect; 6] {
 
 #[derive(Clone, Copy)]
 enum LegendMark {
-    Bolt,
     Line(Color32),
     Dashed(Color32),
 }
 
 impl LegendMark {
-    fn width(self) -> f32 {
-        match self {
-            Self::Bolt => 14.0,
-            Self::Line(_) | Self::Dashed(_) => 23.0,
-        }
-    }
+    const WIDTH: f32 = 23.0;
 
     fn paint(self, ui: &Ui, rect: Rect) {
         let y = rect.center().y;
         match self {
-            Self::Bolt => Icon::Bolt.paint(ui.painter(), rect.center(), 14.0, charging_color(ui)),
             Self::Line(color) => {
                 ui.painter()
                     .hline(rect.x_range(), y, Stroke::new(1.6, color));
@@ -1835,30 +1808,14 @@ impl LegendMark {
     }
 }
 
-fn layer_toggle(
+fn comparison_checkbox(
     ui: &mut Ui,
     checked: &mut bool,
     label: &str,
-    text: Option<&str>,
-    mark: Option<LegendMark>,
     enabled: bool,
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
-        let text = text.map(|text| {
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                text.to_owned(),
-                egui::FontId::proportional(12.0),
-                ui.visuals().text_color(),
-            );
-            job.wrap.max_width = 110.0;
-            job.wrap.max_rows = 1;
-            job.wrap.break_anywhere = true;
-            ui.painter().layout_job(job)
-        });
-        let width = 14.0
-            + mark.map_or(0.0, |mark| mark.width() + 6.0)
-            + text.as_ref().map_or(0.0, |text| text.size().x + 6.0);
-        let (rect, mut response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+        let (rect, mut response) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::click());
         if response.clicked() {
             *checked = !*checked;
             response.mark_changed();
@@ -1898,19 +1855,6 @@ fn layer_toggle(
                 Stroke::new(1.0, accent(ui)),
                 egui::StrokeKind::Outside,
             );
-        }
-        let mut left = icon.right() + 6.0;
-        if let Some(mark) = mark {
-            mark.paint(
-                ui,
-                Rect::from_min_size(pos2(left, rect.top()), vec2(mark.width(), rect.height())),
-            );
-            left += mark.width() + 6.0;
-        }
-        if let Some(text) = text {
-            let top = rect.center().y - text.size().y * 0.5;
-            ui.painter()
-                .galley(pos2(left, top), text, ui.visuals().text_color());
         }
         response
     })
@@ -1981,7 +1925,7 @@ fn state_label(ui: &mut Ui, row: &DeviceRow<'_>) {
             caption(if row.discharging {
                 "Discharging"
             } else if row.level.is_some() {
-                "No current trend"
+                "No trend"
             } else {
                 source(row.identity)
             })
@@ -1990,93 +1934,96 @@ fn state_label(ui: &mut Ui, row: &DeviceRow<'_>) {
     }
 }
 
+const BATTERY_DIAL_SIZE: f32 = 84.0;
+
 fn summary(
     ui: &mut Ui,
     row: &DeviceRow<'_>,
     battery_colors: BatteryColorMap,
     fit: Option<Forecast>,
-    readings: Option<u64>,
     now: i64,
 ) {
     panel(ui, 10, |ui| {
-        let eta = fit
-            .and_then(Forecast::eta)
-            .map_or_else(|| "—".into(), |end| duration(end - now));
-        let (eta_title, rate_title) = if row.charging {
-            ("Time until full", "Charging rate")
+        let (eta_title, rate_title, units) = if row.charging {
+            (
+                "Time until full",
+                "Charging rate",
+                "Percentage points / hour",
+            )
         } else {
-            ("Time remaining", "Discharge rate")
+            (
+                "Time remaining",
+                "Discharge rate",
+                "Percentage points / day",
+            )
         };
-        let basis = fit.map_or("No reliable trend", |fit| {
-            if fit.latest.c {
+        let estimate = fit.and_then(|fit| {
+            let eta = duration(fit.eta()? - now);
+            let rate = format!(
+                "{:.1}",
+                fit.rate.abs() / if row.charging { 24.0 } else { 1.0 }
+            );
+            let basis = if fit.latest.c {
                 "Session estimate · 100%"
             } else {
                 "Discharge estimate · 0%"
-            }
+            };
+            Some((eta, rate, basis))
         });
-        let rate = fit.map_or_else(
-            || "—".into(),
-            |fit| {
-                format!(
-                    "{:.1}",
-                    fit.rate.abs() / if row.charging { 24.0 } else { 1.0 }
-                )
-            },
-        );
-        let count = readings.map_or_else(|| "—".into(), |count| count.to_string());
-        let cells = if ui.available_width() < 470.0 || ui.ctx().content_rect().width() < 800.0 {
-            2
-        } else {
-            4
-        };
-        let width = (ui.available_width() - (cells - 1) as f32 * 9.0) / cells as f32;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(9.0, 9.0);
-            for (index, (title, value, detail)) in [
-                ("Battery level", "", ""),
-                (eta_title, eta.as_str(), basis),
-                (
-                    rate_title,
-                    rate.as_str(),
-                    if row.charging {
-                        "Percentage points / hour"
-                    } else {
-                        "Percentage points / day"
-                    },
-                ),
-                ("Readings", count.as_str(), "Focused source"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let column = ui.allocate_ui_with_layout(
-                    vec2(width, 58.0),
-                    Layout::top_down(Align::Min),
+        let (eta, rate, basis) = estimate
+            .as_ref()
+            .map_or((None, None, ""), |(eta, rate, basis)| {
+                (Some(eta.as_str()), Some(rate.as_str()), *basis)
+            });
+        ui.columns(3, |columns| {
+            for (index, column) in columns.iter_mut().enumerate() {
+                let width = column.available_width();
+                let cell = column.allocate_ui_with_layout(
+                    vec2(width, BATTERY_DIAL_SIZE),
+                    Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.set_width(width);
-                        ui.spacing_mut().item_spacing.y = 1.0;
                         if index == 0 {
-                            ui.horizontal(|ui| {
-                                battery_indicator(ui, row, battery_colors);
-                                ui.vertical(|ui| {
-                                    ui.add(egui::Label::new(caption(title)).truncate());
-                                    state_label(ui, row);
-                                });
+                            battery_indicator(ui, row, battery_colors);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.spacing_mut().interact_size.y = 14.0;
+                                ui.add_space(25.0);
+                                ui.add(
+                                    egui::Label::new(heading(ui, "Battery level", 13.0)).truncate(),
+                                );
+                                state_label(ui, row);
                             });
-                        } else {
-                            ui.add(egui::Label::new(caption(title)).truncate());
-                            ui.add(egui::Label::new(heading(ui, value, 24.0)).truncate());
-                            ui.add(egui::Label::new(caption(detail)).truncate())
-                                .on_hover_text(detail);
+                            return;
                         }
+                        ui.add_space(5.0);
+                        let (title, value, detail) = if index == 1 {
+                            (eta_title, eta, basis)
+                        } else {
+                            (rate_title, rate, units)
+                        };
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add_space(if value.is_some() { 13.0 } else { 25.0 });
+                            ui.add(egui::Label::new(caption(title)).truncate());
+                            if let Some(value) = value {
+                                ui.add(egui::Label::new(heading(ui, value, 22.0)).truncate());
+                                ui.add(egui::Label::new(caption(detail)).truncate())
+                                    .on_hover_text(detail);
+                            } else {
+                                ui.label(caption("No reliable estimate"));
+                            }
+                        });
                     },
                 );
-                if index % cells != 0 {
-                    let rect = column.response.rect;
-                    ui.painter().vline(
+                if index != 0 {
+                    let rect = cell.response.rect;
+                    column.painter().vline(
                         rect.left() - 4.0,
-                        rect.y_range().shrink(3.0),
-                        ui.visuals().window_stroke,
+                        egui::Rangef::new(rect.center().y - 19.0, rect.center().y + 19.0),
+                        Stroke::new(
+                            1.0,
+                            column.visuals().window_stroke.color.gamma_multiply(0.65),
+                        ),
                     );
                 }
             }
@@ -2085,10 +2032,10 @@ fn summary(
 }
 
 fn battery_indicator(ui: &mut Ui, row: &DeviceRow<'_>, colors: BatteryColorMap) {
-    let (rect, _) = ui.allocate_exact_size(vec2(58.0, 58.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(BATTERY_DIAL_SIZE), Sense::hover());
     let center = rect.center();
-    let radius = 25.0;
-    let thickness = 4.0;
+    let radius = 37.0;
+    let thickness = 5.0;
     let painter = ui.painter();
     let visuals = ui.visuals();
     let color = row.level.map_or(visuals.weak_text_color(), |level| {
@@ -2123,8 +2070,8 @@ fn battery_indicator(ui: &mut Ui, row: &DeviceRow<'_>, colors: BatteryColorMap) 
         _ => {}
     }
 
-    let icon_center = center - vec2(0.0, 9.0);
-    let body = Rect::from_center_size(icon_center - vec2(1.0, 0.0), vec2(20.0, 12.0));
+    let icon_center = center - vec2(0.0, 13.0);
+    let body = Rect::from_center_size(icon_center - vec2(1.0, 0.0), vec2(25.0, 15.0));
     painter.rect_stroke(body, 2, Stroke::new(1.5, color), StrokeKind::Inside);
     painter.rect_filled(
         Rect::from_center_size(body.right_center() + vec2(1.0, 0.0), vec2(2.0, 5.0)),
@@ -2132,7 +2079,7 @@ fn battery_indicator(ui: &mut Ui, row: &DeviceRow<'_>, colors: BatteryColorMap) 
         color,
     );
     if row.charging {
-        Icon::Bolt.paint(painter, body.center(), 10.0, charging_color(ui));
+        Icon::Bolt.paint(painter, body.center(), 13.0, charging_color(ui));
     } else if let Some(level @ 1..=100) = row.level {
         let inner = body.shrink(3.0);
         painter.rect_filled(
@@ -2148,9 +2095,9 @@ fn battery_indicator(ui: &mut Ui, row: &DeviceRow<'_>, colors: BatteryColorMap) 
         );
     }
     let mut font = egui::TextStyle::Heading.resolve(ui.style());
-    font.size = 16.0;
+    font.size = 23.0;
     painter.text(
-        center + vec2(0.0, 9.0),
+        center + vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
         &row.level_label,
         font,
@@ -2330,7 +2277,7 @@ mod tests {
                 egui::__run_test_ui(|ui| {
                     ui.set_width(width);
                     let top = ui.cursor().top();
-                    view.inspector(ui, series, &visible, at, &forecasts, range);
+                    view.inspector(ui, series, &visible, at, &forecasts);
                     height = ui.cursor().top() - top;
                 });
                 height

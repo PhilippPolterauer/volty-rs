@@ -297,7 +297,7 @@ struct TraceGeometry {
 fn recorded_geometry(chart: &Chart, key: &TraceKey) -> Arc<[Shape]> {
     let x = |t| key.range.x(key.plot, t);
     let y = |level: u8| key.plot.bottom() - f32::from(level.min(100)) / 100.0 * key.plot.height();
-    let width = if key.focused { 2.1 } else { 1.6 };
+    let width = if key.focused { 2.2 } else { 1.45 };
     let samples = &chart.points;
     let first = samples
         .partition_point(|point| point.t < key.range.start)
@@ -381,12 +381,9 @@ impl TimeRange {
     }
 }
 
-pub(super) fn gutter(width: f32) -> f32 {
-    if width >= 750.0 {
-        128.0
-    } else {
-        84.0
-    }
+fn timeline_rect(area: Rect, top: f32, bottom: f32) -> Rect {
+    let leading = if area.width() >= 750.0 { 92.0 } else { 76.0 };
+    Rect::from_min_max(area.min + vec2(leading, top), area.max - vec2(36.0, bottom))
 }
 
 #[derive(Clone, Copy)]
@@ -510,10 +507,7 @@ impl Plot<'_> {
                 "Battery trend. Use left and right arrow keys to inspect readings.",
             )
         });
-        let plot = Rect::from_min_max(
-            area.min + vec2(gutter(area.width()), 20.0),
-            area.max - vec2(42.0, 30.0),
-        );
+        let plot = timeline_rect(area, 13.0, 25.0);
         let hover = response.hover_pos().filter(|pos| plot.contains(*pos));
         if let Some(pos) = hover {
             let (scroll, pan) = ui.input(|input| {
@@ -626,7 +620,7 @@ impl Plot<'_> {
                 }
             }
         }
-        let rule = ui.visuals().window_stroke;
+        let rule = Stroke::new(1.0, ui.visuals().window_stroke.color.gamma_multiply(0.72));
         let x = |time| range.x(plot, time);
         let y = |level: u8| plot.bottom() - f32::from(level.min(100)) / 100.0 * plot.height();
         let future = x(self.recorded_end).max(plot.left());
@@ -667,7 +661,7 @@ impl Plot<'_> {
                 pos2(plot.left() - 8.0, y(level)),
                 Align2::RIGHT_CENTER,
                 format!("{level}%"),
-                FontId::proportional(12.0),
+                FontId::proportional(11.0),
                 label,
             );
         }
@@ -686,7 +680,7 @@ impl Plot<'_> {
                 pos2(plot.left(), y(level)),
                 pos2(plot.right(), y(level)),
                 color.gamma_multiply(0.68),
-                2.0,
+                3.0,
                 5.0,
             );
             let label_y = y(level).min(previous_y - 14.0);
@@ -695,7 +689,7 @@ impl Plot<'_> {
                     pos2(plot.right() + 4.0, label_y),
                     Align2::LEFT_CENTER,
                     format!("{level}%"),
-                    FontId::proportional(12.0),
+                    FontId::proportional(11.0),
                     color,
                 );
                 previous_y = label_y;
@@ -767,18 +761,27 @@ impl Plot<'_> {
                             Stroke::new(1.25, ui.visuals().window_fill),
                         );
                         if series.device.identity == self.focused.device.identity {
-                            let text_y = if center.y - plot.top() < 22.0 {
-                                18.0
+                            let mut font = egui::TextStyle::Heading.resolve(ui.style());
+                            font.size = 12.0;
+                            let text =
+                                painter.layout_no_wrap(format!("{level}%"), font, series.color);
+                            let size = text.size() + vec2(10.0, 4.0);
+                            let left = (center.x - size.x - 7.0)
+                                .clamp(plot.left() + 2.0, plot.right() - size.x - 2.0);
+                            let top = if center.y - plot.top() >= size.y + 6.0 {
+                                center.y - size.y - 5.0
                             } else {
-                                -18.0
+                                center.y + 6.0
                             };
-                            clipped.text(
-                                center + vec2(-7.0, text_y),
-                                Align2::RIGHT_BOTTOM,
-                                format!("{level}% latest"),
-                                FontId::proportional(12.0),
-                                series.color,
+                            let badge = Rect::from_min_size(pos2(left, top), size);
+                            clipped.rect(
+                                badge,
+                                4,
+                                ui.visuals().window_fill,
+                                Stroke::new(1.0, series.color.gamma_multiply(0.6)),
+                                egui::StrokeKind::Inside,
                             );
+                            clipped.galley(badge.min + vec2(5.0, 2.0), text, series.color);
                         }
                     }
                 }
@@ -906,14 +909,11 @@ impl Plot<'_> {
         let mut active_hit = None;
         for series in self.series {
             let (area, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::click());
+                ui.allocate_exact_size(vec2(ui.available_width(), 15.0), Sense::click());
             if !ui.is_rect_visible(area) {
                 continue;
             }
-            let track = Rect::from_min_max(
-                area.min + vec2(gutter(area.width()), 1.0),
-                area.max - vec2(42.0, 1.0),
-            );
+            let track = timeline_rect(area, 2.0, 2.0);
             let name = Rect::from_min_max(area.min, pos2(track.left() - 6.0, area.bottom()));
             ui.put(
                 name,

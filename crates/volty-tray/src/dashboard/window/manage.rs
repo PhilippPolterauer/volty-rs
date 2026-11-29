@@ -359,9 +359,35 @@ impl Dashboard {
     fn device_details(&self, ui: &mut Ui, data: &DashboardData, enabled: bool) -> Option<Action> {
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.label(heading(ui, "Device details", 16.0));
+            let selected = super::selected_inventory(data, self.selected.as_deref());
+            ui.horizontal(|ui| {
+                ui.label(heading(ui, "Device details", 16.0));
+                let Some(item) = selected else { return };
+                let feedback = match &self.preference_status {
+                    Some((identity, result)) if *identity == item.identity => match result {
+                        Ok(message) => Some((message.as_str(), ui.visuals().weak_text_color())),
+                        Err(error) => Some((error.as_str(), ui.visuals().error_fg_color)),
+                    },
+                    _ if self
+                        .pending_preference
+                        .as_ref()
+                        .is_some_and(|(identity, _, _)| *identity == item.identity) =>
+                    {
+                        Some(("Saving…", ui.visuals().weak_text_color()))
+                    }
+                    _ => None,
+                };
+                if let Some((message, color)) = feedback {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(
+                            Label::new(RichText::new(message).size(12.0).color(color)).truncate(),
+                        )
+                        .on_hover_text(message);
+                    });
+                }
+            });
             ui.separator();
-            let Some(item) = super::selected_inventory(data, self.selected.as_deref()) else {
+            let Some(item) = selected else {
                 ui.label("Select a registered device to see its settings.");
                 return None;
             };
@@ -397,9 +423,8 @@ impl Dashboard {
                     });
                 });
             });
-            if let Some(level) = reading.and_then(|reading| reading.level.value()) {
-                battery_bar(ui, ui.available_width(), Some(level), color);
-            }
+            let level = reading.and_then(|reading| reading.level.value());
+            battery_bar(ui, ui.available_width(), level, color);
             ui.columns(2, |columns| {
                 metric(
                     &mut columns[0],

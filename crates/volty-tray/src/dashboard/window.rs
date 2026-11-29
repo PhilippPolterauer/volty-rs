@@ -118,6 +118,7 @@ pub(super) fn open_dashboard_window(
                 manage_view: manage::ManageView::default(),
                 management_refresh: false,
                 pending_preference: None,
+                preference_status: None,
                 worker,
                 signals,
                 system,
@@ -173,6 +174,7 @@ struct Dashboard {
     manage_view: manage::ManageView,
     management_refresh: bool,
     pending_preference: Option<(String, bool, bool)>,
+    preference_status: Option<(String, Result<String, String>)>,
     worker: Worker,
     signals: Option<WindowSignals>,
     system: Option<Arc<SystemChanges>>,
@@ -211,15 +213,31 @@ impl Dashboard {
         if self.busy {
             return;
         }
-        self.status = None;
         let preference = match &action {
             Action::Monitoring { identity, enabled } => Some((identity.clone(), true, *enabled)),
             Action::Recording { identity, enabled } => Some((identity.clone(), false, *enabled)),
             _ => None,
         };
-        self.send(action);
-        if self.busy {
-            self.pending_preference = preference;
+        if let Some(preference) = preference {
+            self.preference_status = None;
+            match self.worker.send(action) {
+                Ok(()) => {
+                    self.busy = true;
+                    self.pending_preference = Some(preference);
+                }
+                Err(error) => self.preference_status = Some((preference.0, Err(error.to_string()))),
+            }
+        } else {
+            self.status = None;
+            self.send(action);
+        }
+    }
+
+    fn report_management_error(&mut self, error: String) {
+        if let Some((identity, _, _)) = self.pending_preference.take() {
+            self.preference_status = Some((identity, Err(error)));
+        } else {
+            self.status = Some(Err(error));
         }
     }
 
@@ -241,6 +259,10 @@ impl Dashboard {
             Ok(()) => {
                 self.loading = true;
                 self.artifacts_pending = false;
+            }
+            Err(error) if self.management_refresh => {
+                self.management_refresh = false;
+                self.report_management_error(error.to_string());
             }
             Err(error) => self.status = Some(Err(error.to_string())),
         }
@@ -384,7 +406,10 @@ impl Dashboard {
         if self.page == Page::About {
             return;
         }
-        if self.page == Page::Manage && (self.busy || self.management_refresh) {
+        if self.page == Page::Manage
+            && self.pending_preference.is_none()
+            && (self.busy || self.management_refresh)
+        {
             ui.label("Updating data…");
         }
         if let Some(status) = &self.status {
@@ -551,7 +576,12 @@ impl eframe::App for Dashboard {
                     }
                 }
                 Ok(Reply::Done(status, refresh)) => {
-                    self.status = status.map(Ok);
+                    if let Some((identity, _, _)) = &self.pending_preference {
+                        self.preference_status =
+                            status.map(|message| (identity.clone(), Ok(message)));
+                    } else {
+                        self.status = status.map(Ok);
+                    }
                     self.management_refresh = refresh;
                     if refresh && self.page == Page::Settings {
                         self.settings.open();
@@ -561,12 +591,11 @@ impl eframe::App for Dashboard {
                     self.artifacts_pending |= refresh && self.artifacts.is_some();
                 }
                 Err(error) => {
-                    self.pending_preference = None;
                     self.management_refresh = error.refresh;
                     self.refresh_pending |= error.refresh;
                     self.discard_load |= error.refresh;
                     self.artifacts_pending |= error.refresh && self.artifacts.is_some();
-                    self.status = Some(Err(error.message));
+                    self.report_management_error(error.message);
                 }
             }
         }
@@ -591,10 +620,13 @@ impl eframe::App for Dashboard {
                         }
                     }
                 }
-                Err(error) if days == self.days && !self.discard_load => {
+                Err(error)
+                    if days == self.days
+                        && !self.discard_load
+                        && !(self.busy && self.pending_preference.is_some()) =>
+                {
                     self.management_refresh = false;
-                    self.pending_preference = None;
-                    self.status = Some(Err(error));
+                    self.report_management_error(error);
                 }
                 Err(_) => {}
             }
