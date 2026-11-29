@@ -46,13 +46,17 @@ const STATUS_WIDTH: i32 = 436;
 const STATUS_HEIGHT: i32 = 20;
 const STAR_BUTTON_X: i32 = 24;
 const STAR_BUTTON_WIDTH: i32 = 144;
+const DOCS_BUTTON_X: i32 = 180;
+const DOCS_BUTTON_WIDTH: i32 = 128;
 const CLOSE_BUTTON_X: i32 = 384;
 const CLOSE_BUTTON_WIDTH: i32 = 76;
 const BUTTON_Y: i32 = 220;
 const BUTTON_HEIGHT: i32 = 32;
 const STAR_ON_GITHUB_ID: usize = 1001;
 const CLOSE_ID: usize = 1002;
-const GITHUB_URL: &str = "https://github.com/PhilippPolterauer/volty-rs";
+const DOCS_ID: usize = 1003;
+const GITHUB_URL: &str = env!("CARGO_PKG_REPOSITORY");
+const DOCS_URL: &str = "https://polterbytes.github.io/volty-rs/";
 
 struct AboutWindow {
     status: HWND,
@@ -200,7 +204,11 @@ fn create_about_icon(window: HWND, instance: HINSTANCE) -> io::Result<()> {
 
 fn create_about_text(window: HWND, instance: HINSTANCE, state: &AboutWindow) -> io::Result<()> {
     let heading = win32::to_wide("Volty");
-    let version = win32::to_wide(&format!("VERSION {}", env!("CARGO_PKG_VERSION")));
+    let version = win32::to_wide(concat!(
+        "Version ",
+        env!("CARGO_PKG_VERSION"),
+        " · By Polterbytes"
+    ));
     let description = win32::to_wide(
         "A low-overhead Windows system-tray battery monitor for supported HID devices, written in Rust.",
     );
@@ -290,6 +298,7 @@ fn create_about_status(
 
 fn create_about_buttons(window: HWND, instance: HINSTANCE, state: &AboutWindow) -> io::Result<()> {
     let star_text = win32::to_wide("Star on GitHub");
+    let docs_text = win32::to_wide("Documentation");
     let close_text = win32::to_wide("Close");
     for (id, text, x, width) in [
         (
@@ -298,6 +307,7 @@ fn create_about_buttons(window: HWND, instance: HINSTANCE, state: &AboutWindow) 
             STAR_BUTTON_X,
             STAR_BUTTON_WIDTH,
         ),
+        (DOCS_ID, &docs_text, DOCS_BUTTON_X, DOCS_BUTTON_WIDTH),
         (CLOSE_ID, &close_text, CLOSE_BUTTON_X, CLOSE_BUTTON_WIDTH),
     ] {
         let button = win32::create_button_control(
@@ -340,18 +350,18 @@ unsafe extern "system" fn window_proc(
 }
 
 fn handle_command(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match wparam & 0xffff {
-        STAR_ON_GITHUB_ID => {
-            let status = match win32::open_url(GITHUB_URL) {
-                Ok(()) => "Opening GitHub...".to_owned(),
-                Err(error) => format!("Could not open GitHub: {error}"),
-            };
-            set_status_text(window, &status);
-            0
-        }
-        CLOSE_ID => destroy_window(window),
-        _ => win32::default_window_proc(window, message, wparam, lparam),
-    }
+    let (url, destination) = match wparam & 0xffff {
+        STAR_ON_GITHUB_ID => (GITHUB_URL, "GitHub"),
+        DOCS_ID => (DOCS_URL, "documentation"),
+        CLOSE_ID => return destroy_window(window),
+        _ => return win32::default_window_proc(window, message, wparam, lparam),
+    };
+    let status = match win32::open_url(url) {
+        Ok(()) => format!("Opening {destination}..."),
+        Err(error) => format!("Could not open {destination}: {error}"),
+    };
+    set_status_text(window, &status);
+    0
 }
 
 fn set_status_text(window: HWND, status: &str) {

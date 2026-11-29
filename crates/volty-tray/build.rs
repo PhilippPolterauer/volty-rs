@@ -6,6 +6,7 @@ fn main() {
         winresource::WindowsResource::new()
             .set_manifest_file("volty.manifest")
             .set_icon("assets/volty.ico")
+            .set("CompanyName", "Polterbytes")
             .compile()
             .expect("failed to embed the Windows application manifest and icon");
     }

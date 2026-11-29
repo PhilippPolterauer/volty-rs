@@ -11,10 +11,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const RELEASE_API_URL: &str =
-    "https://api.github.com/repos/PhilippPolterauer/volty-rs/releases/latest";
-const RELEASE_DOWNLOAD_ROOT: &str =
-    "https://github.com/PhilippPolterauer/volty-rs/releases/download";
+const RELEASE_API_URL: &str = "https://api.github.com/repos/polterbytes/volty-rs/releases/latest";
+const RELEASE_DOWNLOAD_ROOT: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download");
 const RELEASE_ASSET_PREFIX: &str = "Volty-";
 const RELEASE_ASSET_SUFFIX: &str = "-x86_64-pc-windows-msvc.exe";
 const MAX_RELEASE_METADATA_BYTES: usize = 2 * 1024 * 1024;
@@ -1015,24 +1013,18 @@ mod tests {
 
     #[test]
     fn release_assets_must_use_the_expected_github_download_urls() {
-        let assets = [GitHubReleaseAsset {
-            name: "Volty-v1.2.3-x86_64-pc-windows-msvc.exe".to_owned(),
+        let name = "Volty-v1.2.3-x86_64-pc-windows-msvc.exe";
+        let expected_url = format!("{}/v1.2.3/{name}", super::RELEASE_DOWNLOAD_ROOT);
+        let mut assets = [GitHubReleaseAsset {
+            name: name.to_owned(),
             browser_download_url:
-                "https://github.com/PhilippPolterauer/volty-rs/releases/download/v1.2.3/Volty-v1.2.3-x86_64-pc-windows-msvc.exe"
+                "https://github.com/polterbytes/volty-rs/releases/download/v1.2.3/Volty-v1.2.3-x86_64-pc-windows-msvc.exe"
                     .to_owned(),
         }];
-        assert!(find_release_asset(
-            &assets,
-            "Volty-v1.2.3-x86_64-pc-windows-msvc.exe",
-            "https://github.com/PhilippPolterauer/volty-rs/releases/download/v1.2.3/Volty-v1.2.3-x86_64-pc-windows-msvc.exe"
-        )
-        .is_ok());
-        assert!(find_release_asset(
-            &assets,
-            "Volty-v1.2.3-x86_64-pc-windows-msvc.exe",
-            "https://attacker.invalid/Volty-v1.2.3-x86_64-pc-windows-msvc.exe"
-        )
-        .is_err());
+        assert!(find_release_asset(&assets, name, &expected_url).is_ok());
+
+        assets[0].browser_download_url = format!("https://attacker.invalid/{name}");
+        assert!(find_release_asset(&assets, name, &expected_url).is_err());
     }
 
     #[test]
