@@ -9,21 +9,22 @@ handled by WinGet.
 
 ```powershell
 pwsh ./scripts/build-msix.ps1
-pwsh ./scripts/build-winget.ps1 -Version 0.16.0
-winget validate ./dist/winget/manifests/p/PhilippPolterauer/Volty/0.16.0
+pwsh ./scripts/build-winget.ps1 -Version 0.17.0
+winget validate ./dist/winget/manifests/p/Polterbytes/Volty/0.17.0
 ```
 
 ## Submit to the WinGet community source
 
 After the release goes live, submit the three generated manifests to
-`manifests/p/PhilippPolterauer/Volty/X.Y.Z/` in the community repository.
-Use the manifests from the published release so their installer URL and SHA-256
+`manifests/p/Polterbytes/Volty/X.Y.Z/` in the community repository.
+Use the published release's installer URL and SHA-256. Check that all three
+manifests use the `Polterbytes.Volty` identifier and that the URL and SHA-256
 match the downloadable ZIP. [Microsoft’s submission guide](https://learn.microsoft.com/windows/package-manager/package/winget-validation)
 
 Once the submission is merged and indexed:
 
 ```powershell
-winget install --id PhilippPolterauer.Volty --exact --source winget
+winget install --id Polterbytes.Volty --exact --source winget
 volty
 ```
 

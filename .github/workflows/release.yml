@@ -162,7 +162,15 @@ jobs:
           }
           $releaseJson = gh release view $env:GITHUB_REF_NAME --json isDraft,assets 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes
+            $version = [regex]::Escape($env:GITHUB_REF_NAME.Substring(1))
+            $changelog = Get-Content -LiteralPath CHANGELOG.md -Raw
+            $section = [regex]::Match($changelog, "(?ms)^## \[$version\][^\r\n]*\r?\n(?<notes>.*?)(?=^## |\z)")
+            $notes = $section.Groups['notes'].Value.Trim()
+            if (-not $notes) {
+              throw "CHANGELOG.md needs a nonempty section for $env:GITHUB_REF_NAME."
+            }
+
+            "## Release notes`n`n$notes" | gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes --notes-file -
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
             }

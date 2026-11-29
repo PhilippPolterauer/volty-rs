@@ -78,7 +78,7 @@ The test uses the Windows Segoe UI font and the current dashboard preview.
 ## Hardware reports and contributions
 
 When reporting a device, attach a reviewed `.volty.jsonl` capture to the
-[Hardware report issue](https://github.com/PhilippPolterauer/volty-rs/issues/new?template=hardware-report.yml).
+[Hardware report issue](https://github.com/polterbytes/volty-rs/issues/new?template=hardware-report.yml).
 The [capture guide](hardware-capture.md) explains what is recorded and how to
 review it. Device support is added to the documented support table only after a
 real reading and offline replay are confirmed.

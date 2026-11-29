@@ -32,7 +32,10 @@ const COPY_LOG_ID: usize = 1001;
 const OPEN_ISSUE_ID: usize = 1002;
 const CLOSE_ID: usize = 1003;
 const CLIPBOARD_UNICODE_TEXT: u32 = 13;
-const ISSUE_URL: &str = "https://github.com/PhilippPolterauer/volty-rs/issues/new?title=Volty%20diagnostics&body=Please%20describe%20what%20happened%2C%20then%20paste%20the%20diagnostic%20log%20from%20Volty%20Diagnose.";
+const ISSUE_URL: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/issues/new?title=Volty%20diagnostics&body=Please%20describe%20what%20happened%2C%20then%20paste%20the%20diagnostic%20log%20from%20Volty%20Diagnose."
+);
 const CONTENT_MARGIN: i32 = 24;
 const HEADING_X: i32 = 24;
 const HEADING_Y: i32 = 20;

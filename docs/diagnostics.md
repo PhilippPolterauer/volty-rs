@@ -131,5 +131,5 @@ output/feature requests made by another application; see
 For a worked Logitech example and device-development guidance, see
 [HID support and adding devices](hid-battery-support.md).
 For a battery support report, use the
-[Hardware report issue template](https://github.com/PhilippPolterauer/volty-rs/issues/new?template=hardware-report.yml)
+[Hardware report issue template](https://github.com/polterbytes/volty-rs/issues/new?template=hardware-report.yml)
 and attach a reviewed capture.

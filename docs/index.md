@@ -66,6 +66,10 @@ For project architecture, protocol support, and development information, see
 the [technical reference](architecture.md) and its related pages in the sidebar.
 
 Get the executable from the
-[latest GitHub release](https://github.com/PhilippPolterauer/volty-rs/releases/latest).
+[latest GitHub release](https://github.com/polterbytes/volty-rs/releases/latest).
 For project changes, see the
-[changelog](https://github.com/PhilippPolterauer/volty-rs/blob/main/CHANGELOG.md).
+[changelog](https://github.com/polterbytes/volty-rs/blob/main/CHANGELOG.md).
+
+## AI usage disclosure
+
+AI tools have been used to help write code and documentation for Volty.
