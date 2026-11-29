@@ -1,14 +1,9 @@
-use eframe::egui::{pos2, vec2, Color32, Rect, Response, Shape, Stroke, StrokeKind, Ui};
+use eframe::egui::{vec2, Color32, Rect, Response, Shape, Stroke, StrokeKind, Ui};
 
 use super::accent;
 
 pub(super) const RADIUS: u8 = 6;
 pub(super) const SIDEBAR_INSET: f32 = 10.0;
-
-pub(super) enum Indicator {
-    Left,
-    Bottom,
-}
 
 pub(super) fn surface(
     ui: &Ui,
@@ -16,7 +11,6 @@ pub(super) fn surface(
     response: &Response,
     base: Color32,
     selected: bool,
-    indicator: Indicator,
 ) -> Shape {
     let visuals = ui.visuals();
     let accent = accent(ui);
@@ -40,16 +34,10 @@ pub(super) fn surface(
     let background = Shape::rect_filled(rect, RADIUS, fill);
     let outline = Shape::rect_stroke(rect, RADIUS, border, StrokeKind::Inside);
     let mark = if selected {
-        let indicator_rect = match indicator {
-            Indicator::Left => Rect::from_min_size(
-                rect.left_top() + vec2(1.0, 5.0),
-                vec2(3.0, rect.height() - 10.0),
-            ),
-            Indicator::Bottom => Rect::from_center_size(
-                pos2(rect.center().x, rect.bottom() - 2.5),
-                vec2(rect.width() - 16.0, 3.0),
-            ),
-        };
+        let indicator_rect = Rect::from_min_size(
+            rect.left_top() + vec2(1.0, 5.0),
+            vec2(3.0, rect.height() - 10.0),
+        );
         Shape::rect_filled(indicator_rect, 2, accent)
     } else {
         Shape::Noop

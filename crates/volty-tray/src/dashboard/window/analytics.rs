@@ -17,9 +17,8 @@ use super::{
     assets::Icon,
     canvas,
     chart::{self, ActivityHit, ActivityState, Forecast, Plot, Projection, Series, TimeRange},
-    duration, live_device, live_percent,
-    navigation::{self, Indicator},
-    percent, platform, selected_inventory, Dashboard, Snapshot,
+    duration, live_device, live_percent, navigation, percent, platform, selected_inventory,
+    Dashboard, Snapshot,
 };
 
 const ALL: u32 = u32::MAX;
@@ -729,7 +728,6 @@ impl HistoryView {
                 &item.inner,
                 ui.visuals().window_fill,
                 active,
-                Indicator::Left,
             ),
         );
         if item.inner.clicked() {

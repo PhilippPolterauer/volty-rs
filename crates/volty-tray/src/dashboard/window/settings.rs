@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 };
 
 use super::super::{management::SettingsData, model::DashboardSettings};
-use super::navigation::{self, Indicator};
+use super::navigation;
 use super::{accent, analytics, card, platform, DashboardBackend, DashboardInventoryDevice, Page};
 use crate::{
     config::{
@@ -1045,7 +1045,6 @@ fn section_item(
         &response,
         ui.visuals().window_fill,
         selected,
-        Indicator::Left,
     ));
     let icon_rect = egui::Rect::from_center_size(
         rect.left_center() + vec2(inset + icon_size * 0.5, 0.0),

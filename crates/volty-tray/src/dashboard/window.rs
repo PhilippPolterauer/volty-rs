@@ -337,7 +337,7 @@ impl Dashboard {
                 }
                 let selected_page = self.page;
                 ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     for (page, label) in [
                         (Page::History, "Battery history"),
                         (Page::Manage, "Manage data"),
