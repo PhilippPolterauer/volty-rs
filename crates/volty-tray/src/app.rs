@@ -113,6 +113,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     wake::init()?;
     let _console_control_handler = wake::install_console_control_handler()?;
     let mut app = App::start()?;
+    app.prompt_for_startup_command_change();
     #[cfg(feature = "self-update")]
     app.start_update_check(UpdateCheckOrigin::Automatic)?;
     let result = app.run_loop();
@@ -133,6 +134,30 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .and(dashboard_shutdown.map_err(Into::into))
 }
 impl App {
+    fn prompt_for_startup_command_change(&mut self) {
+        let actions = self.tray.action_sender();
+        // The Windows confirmation owns a modal message loop. Keep it off the
+        // tray thread so device polling and console shutdown can continue.
+        if let Err(error) = thread::Builder::new()
+            .name("volty-startup-confirmation".to_owned())
+            .spawn(move || {
+                if let Err(error) = crate::tray::confirm_startup_command_change() {
+                    if actions
+                        .send(TrayAction::StartupCommandError(error.to_string()))
+                        .is_ok()
+                    {
+                        wake::signal();
+                    }
+                }
+            })
+        {
+            let _ = self.record_event(
+                LogLevel::Warn,
+                &format!("Could not start startup confirmation: {error}"),
+            );
+        }
+    }
+
     fn start() -> Result<Self, Box<dyn Error>> {
         wake::init()?;
         let dashboard_shutdown_event = crate::DashboardShutdownEvent::create()?;
@@ -469,6 +494,12 @@ impl App {
         match action {
             TrayAction::OpenDashboard => self.launch_dashboard("--window")?,
             TrayAction::OpenSettings => self.launch_dashboard("--settings")?,
+            TrayAction::StartupCommandError(error) => {
+                self.record_event(
+                    LogLevel::Warn,
+                    &format!("Could not check the Windows startup entry: {error}"),
+                )?;
+            }
             TrayAction::DashboardResult(Ok(())) => {}
             TrayAction::DashboardResult(Err(error)) => {
                 self.report_error("Dashboard error", &error)?;

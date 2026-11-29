@@ -7,15 +7,14 @@
 
 mod icon;
 mod startup;
-use startup::ensure_startup_command_current;
 
 use icon::{
     battery_icon_at_size_with_color_map, percentage_icon_at_size_with_color_map,
     unknown_battery_icon_at_size, validate_icon_size, IconTheme, ICON_SIZE,
 };
-#[cfg(windows)]
-pub use startup::reset_startup_preferences;
 pub use startup::{confirm_reset, set_start_on_boot_enabled, start_on_boot_enabled};
+#[cfg(windows)]
+pub use startup::{confirm_startup_command_change, reset_startup_preferences};
 use std::{
     error::Error,
     fmt,
@@ -192,6 +191,7 @@ pub enum TrayAction {
     SaveHardwareCapture,
     Diagnose,
     OpenSettings,
+    StartupCommandError(String),
     SetAdvancedOptionsVisible {
         visible: bool,
     },
@@ -522,7 +522,6 @@ impl TrayController {
         advanced_options_visible: bool,
         tray_icon_theme: TrayIconTheme,
     ) -> Result<Self, TrayError> {
-        ensure_startup_command_current()?;
         #[cfg(windows)]
         crate::win32::enable_system_dark_menus();
 

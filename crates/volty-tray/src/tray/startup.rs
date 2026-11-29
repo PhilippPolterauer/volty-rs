@@ -34,12 +34,11 @@ pub fn start_on_boot_enabled() -> Result<bool, TrayError> {
     }
 }
 
-pub(super) fn ensure_startup_command_current() -> Result<(), TrayError> {
-    #[cfg(windows)]
+#[cfg(windows)]
+pub fn confirm_startup_command_change() -> Result<(), TrayError> {
     if crate::win32::has_package_identity() {
         return Ok(());
     }
-    #[cfg(windows)]
     if let Some(configured_command) = startup_command_from_registry()? {
         let executable = std::env::current_exe().map_err(|error| {
             TrayError::new(format!("could not locate the running executable: {error}"))
@@ -49,6 +48,7 @@ pub(super) fn ensure_startup_command_current() -> Result<(), TrayError> {
             &executable,
             is_update_restart(),
         ) && confirm_startup_executable_change(&configured_command, &executable)?
+            && startup_command_from_registry()?.as_deref() == Some(&configured_command)
         {
             set_start_on_boot_enabled(true)?;
         }

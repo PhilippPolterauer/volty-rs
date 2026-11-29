@@ -31,6 +31,8 @@ use super::{
 use platform::{LiveUpdate, Signal, SystemChanges, WindowSignals};
 use worker::{Action, Confirmation, Reply, Snapshot, Worker};
 
+const DEFAULT_WINDOW_SIZE: [u32; 2] = [1240, 960];
+
 #[derive(Default)]
 pub(super) struct WindowOptions {
     pub(super) size: Option<[u32; 2]>,
@@ -50,7 +52,10 @@ pub(super) fn open_dashboard_window(
     days: u32,
     launch: WindowOptions,
 ) -> Result<(), Box<dyn Error>> {
-    let size = launch.size.unwrap_or([1080, 850]).map(|value| value as f32);
+    let size = launch
+        .size
+        .unwrap_or(DEFAULT_WINDOW_SIZE)
+        .map(|value| value as f32);
     let title = if backend.is_preview() {
         "Volty UI Preview — Dashboard (Loading)"
     } else {

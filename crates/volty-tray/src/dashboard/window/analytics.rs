@@ -1174,36 +1174,26 @@ impl HistoryView {
                         self.pinned_activity = None;
                     }
                 });
-                if at.is_none() {
-                    ui.label(caption(
-                        "Hover over the chart or activity to inspect. Click to pin.",
-                    ));
-                    return;
-                }
-                let details = activity.map_or_else(
-                    || {
-                        session.map_or_else(
-                            || {
-                                format!(
-                                    "{} readings · {}",
-                                    range.points(&focused.device.points).len(),
-                                    online_summary(focused, range)
-                                )
-                            },
-                            |interval| interval_details(focused, interval, false),
-                        )
-                    },
-                    |hit| {
-                        let summary = visible
-                            .iter()
-                            .find(|series| series.device.identity == hit.identity.as_ref())
-                            .map_or_else(
-                                || duration(hit.interval.end - hit.interval.start),
-                                |series| interval_details(*series, hit.interval, false),
-                            );
-                        format!("{} · {summary}", hit.state.label())
-                    },
-                );
+                let details = if at.is_none() {
+                    "Hover over the chart or activity to inspect. Click to pin.".to_owned()
+                } else if let Some(hit) = activity {
+                    let summary = visible
+                        .iter()
+                        .find(|series| series.device.identity == hit.identity.as_ref())
+                        .map_or_else(
+                            || duration(hit.interval.end - hit.interval.start),
+                            |series| interval_details(*series, hit.interval, false),
+                        );
+                    format!("{} · {summary}", hit.state.label())
+                } else if let Some(session) = session {
+                    interval_details(focused, session, false)
+                } else {
+                    format!(
+                        "{} readings · {}",
+                        range.points(&focused.device.points).len(),
+                        online_summary(focused, range)
+                    )
+                };
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(caption(details)).truncate());
                     if let Some(session) = session {
@@ -1212,20 +1202,23 @@ impl HistoryView {
                         }
                     }
                 });
-                if let Some(at) = at {
-                    for projection in forecasts {
-                        if let Some(label) = projection.details(at, self.show_fit) {
-                            ui.add(egui::Label::new(caption(&label)).truncate())
-                                .on_hover_text(label);
-                        }
-                    }
-                }
+                // Keep the Readings table anchored while inspector content changes.
+                let detail_height = 36.0;
                 ScrollArea::vertical()
                     .id_salt("time-inspector")
-                    .max_height(50.0)
-                    .min_scrolled_height(22.0)
-                    .auto_shrink([false, true])
+                    .max_height(detail_height)
+                    .min_scrolled_height(detail_height)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if let Some(at) = at {
+                            for label in forecasts
+                                .iter()
+                                .filter_map(|projection| projection.details(at, self.show_fit))
+                            {
+                                ui.add(egui::Label::new(caption(&label)).truncate())
+                                    .on_hover_text(label);
+                            }
+                        }
                         ui.horizontal_wrapped(|ui| {
                             for series in visible {
                                 let text = at.map_or_else(
@@ -2280,4 +2273,71 @@ fn source(identity: &str) -> &'static str {
 
 fn sidebar_fill(ui: &Ui) -> Color32 {
     canvas(ui).lerp_to_gamma(ui.visuals().window_fill, 0.42)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::HistorySample;
+
+    #[test]
+    fn time_inspector_keeps_following_content_at_the_same_height() {
+        let samples = [(3_600, 58), (7_200, 55)]
+            .map(|(recorded_at, percent)| HistorySample {
+                identity: "hid:mouse".to_owned(),
+                name: "Wireless mouse".to_owned(),
+                recorded_at,
+                percent: Some(percent),
+                charging: false,
+                voltage_mv: None,
+            })
+            .into();
+        let data =
+            super::super::super::model::build_data(samples, 1, 7_200, 0, false, vec![]).unwrap();
+        let device = &data.devices[0];
+        let chart = chart::Chart::new(device);
+        let series = Series {
+            index: 0,
+            device,
+            chart: &chart,
+            color: Color32::WHITE,
+        };
+        let visible = [series; 3];
+        let forecasts = [Projection {
+            series,
+            fit: Forecast {
+                start: device.points[0],
+                latest: device.points[1],
+                rate: 7.0,
+            },
+            model: 0,
+        }; 3];
+        let range = TimeRange::ordered(3_600, 7_200);
+
+        for width in [360.0, 950.0] {
+            let height = |at, pinned_activity: bool| {
+                let mut height: f32 = 0.0;
+                let mut view = HistoryView {
+                    pinned: pinned_activity.then_some(7_200),
+                    pinned_activity: pinned_activity.then(|| ActivityHit {
+                        at: 7_200,
+                        identity: Arc::from(device.identity.as_str()),
+                        interval: range,
+                        state: ActivityState::Charging,
+                    }),
+                    ..HistoryView::default()
+                };
+                egui::__run_test_ui(|ui| {
+                    ui.set_width(width);
+                    let top = ui.cursor().top();
+                    view.inspector(ui, series, &visible, at, &forecasts, range);
+                    height = ui.cursor().top() - top;
+                });
+                height
+            };
+            let idle = height(None, false);
+            assert_eq!(idle, height(Some(3_600), false));
+            assert_eq!(idle, height(Some(7_200), true));
+        }
+    }
 }

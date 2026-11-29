@@ -58,7 +58,7 @@ fn main() {
     #[cfg(windows)]
     let dashboard_window_mode = std::env::args()
         .skip(2)
-        .any(|argument| argument == "--window" || argument == "--settings")
+        .any(|argument| matches!(argument.as_str(), "--window" | "--settings" | "--about"))
         && command.as_deref() == Some("dashboard");
     #[cfg(windows)]
     let dashboard_window_mode = dashboard_window_mode
