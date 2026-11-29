@@ -83,7 +83,7 @@ h1 { margin: 0; font-size: 20px; font-weight: var(--semibold); letter-spacing: -
 .subtitle { margin: 3px 0 0; color: var(--muted); font-size: var(--description-size); }
 .topbar-actions { display: flex; align-items: center; gap: 18px; }
 .generated { text-align: right; color: var(--muted); font-size: var(--metadata-size); }
-.generated strong { display: block; color: var(--text); font-weight: var(--medium); font-size: var(--metadata-size); }
+.generated strong { display: block; color: var(--text); font-weight: 400; font-size: var(--metadata-size); }
 .controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -97,7 +97,7 @@ h1 { margin: 0; font-size: 20px; font-weight: var(--semibold); letter-spacing: -
   -webkit-backdrop-filter: blur(16px);
 }
 .control-card { min-width: 0; }
-.control-card label, .field-label { display: block; margin-bottom: 7px; color: var(--muted); font-size: var(--metadata-size); font-weight: var(--semibold); letter-spacing: .025em; }
+.control-card label, .field-label { display: block; margin-bottom: 7px; color: var(--muted); font-size: var(--metadata-size); font-weight: var(--medium); letter-spacing: .025em; }
 .control-row { display: flex; gap: 8px; align-items: center; }
 .control-row select, .control-row input {
   width: 100%;
@@ -190,7 +190,7 @@ h1 { margin: 0; font-size: 20px; font-weight: var(--semibold); letter-spacing: -
 .identity, .device-updated { color: var(--muted); margin-top: 2px; font-size: var(--metadata-size); overflow-wrap: anywhere; }
 .device-updated { color: var(--faint); }
 .head-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.pill { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: var(--metadata-size); font-weight: var(--semibold); white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: var(--metadata-size); white-space: nowrap; }
 .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .pill.online { color: var(--green); }
 .pill.online::before { background: var(--green); box-shadow: 0 0 10px color-mix(in srgb, var(--green) 50%, transparent); }
@@ -244,7 +244,7 @@ h1 { margin: 0; font-size: 20px; font-weight: var(--semibold); letter-spacing: -
 .chart .point { fill: var(--surface-raised); stroke: var(--blue); stroke-width: 2; }
 .chart .hit { fill: transparent; stroke: transparent; cursor: crosshair; }
 .chart-tooltip { position: absolute; z-index: 2; display: none; min-width: 128px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--surface-raised); box-shadow: 0 10px 30px #0006; pointer-events: none; font-size: var(--metadata-size); line-height: 1.5; }
-.chart-tooltip strong { display: block; font-size: var(--metadata-size); font-weight: var(--medium); color: var(--muted); }
+.chart-tooltip strong { display: block; font-size: var(--metadata-size); font-weight: 400; color: var(--muted); }
 .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; color: var(--muted); font-size: var(--metadata-size); }
 .legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .legend-mark { width: 12px; height: 2px; background: var(--blue); }
@@ -269,7 +269,8 @@ h1 { margin: 0; font-size: 20px; font-weight: var(--semibold); letter-spacing: -
 .gauge-caption { margin-top: 2px; color: var(--muted); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
 .battery-info { min-width: 0; }
 .battery-info-label { color: var(--muted); font-size: var(--metadata-size); }
-.battery-info-value { font-size: var(--description-size); font-weight: var(--semibold); }
+.battery-info-value { font-size: var(--description-size); }
+.battery-info-value.numeric { font-weight: var(--semibold); }
 .battery-info-sub { color: var(--faint); font-size: var(--metadata-size); }
 .metric-grid { display: grid; flex: 1; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 10px; }
 .metric { min-width: 0; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent) 10%, var(--line)); border-radius: 13px; background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 5%, color-mix(in srgb, var(--surface-raised) 84%, transparent)), color-mix(in srgb, var(--surface-raised) 78%, transparent)); }
@@ -284,7 +285,7 @@ h1 { margin: 0; font-size: 20px; font-weight: var(--semibold); letter-spacing: -
 .timeline-item { display: inline-flex; align-items: center; gap: 6px; }
 .timeline-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 .timeline-dot.offline { background: var(--faint); }
-.timeline-item strong { color: var(--text); font-weight: var(--medium); font-variant-numeric: tabular-nums; }
+.timeline-item strong { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
 details.data-details { margin-top: 18px; }
 details.data-details summary { display: flex; align-items: center; gap: 12px; padding: 9px 0 2px; color: var(--muted); cursor: pointer; list-style: none; font-size: var(--metadata-size); font-weight: var(--medium); }
 details.data-details summary::-webkit-details-marker { display: none; }
@@ -319,7 +320,7 @@ tbody tr:hover { background: var(--hover); }
 .inventory-list { display: grid; }
 .inventory-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .inventory-device { min-width: 0; }
-.inventory-device-name { font-size: var(--description-size); font-weight: var(--medium); overflow-wrap: anywhere; }
+.inventory-device-name { font-size: var(--description-size); overflow-wrap: anywhere; }
 .inventory-identity { color: var(--faint); font-size: var(--metadata-size); overflow-wrap: anywhere; }
 .inventory-meta { margin-top: 2px; color: var(--muted); font-size: var(--metadata-size); overflow-wrap: anywhere; }
 .footer { margin-top: 22px; color: var(--faint); text-align: center; font-size: var(--metadata-size); }
@@ -519,9 +520,11 @@ tbody tr:hover { background: var(--hover); }
       content.append(value, element("div", "gauge-caption", "Battery"));
       gauge.append(content);
       const info = element("div", "battery-info");
+      const status = element("div", "battery-info-value", device.charging ? "Charging" : formatPercent(percent));
+      status.classList.toggle("numeric", valid && !device.charging);
       info.append(
         element("div", "battery-info-label", device.charging ? "Power state" : "Current level"),
-        element("div", "battery-info-value", device.charging ? "Charging" : formatPercent(percent)),
+        status,
         element("div", "battery-info-sub", device.online ? "Reporting now" : "Last reported level")
       );
       panel.append(gauge, info);

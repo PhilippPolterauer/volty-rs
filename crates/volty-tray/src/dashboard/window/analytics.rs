@@ -14,7 +14,8 @@ use crate::config::BatteryColorMap;
 use super::{
     super::{
         design::{
-            description, emphasis, heading, medium, metadata as caption, semibold, METADATA_SIZE,
+            description, heading, medium, metadata as caption, semibold, DESCRIPTION_SIZE,
+            METADATA_SIZE,
         },
         model::{DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
     },
@@ -691,7 +692,11 @@ impl HistoryView {
                                     if let Some(icon) = row.icon {
                                         icon.show(ui, 15.0, navigation::icon_color(ui, active));
                                     }
-                                    ui.add(egui::Label::new(heading(row.name, 12.0)).truncate());
+                                    let font = navigation::label_font(METADATA_SIZE, active);
+                                    ui.add(
+                                        egui::Label::new(RichText::new(row.name).font(font))
+                                            .truncate(),
+                                    );
                                 });
                                 ui.add(egui::Label::new(caption(row.connection)).truncate());
                             },
@@ -866,7 +871,7 @@ impl HistoryView {
                         ui.checkbox(&mut self.show_fit, "Historical calculation lines");
                         for &series in visible {
                             ui.separator();
-                            ui.label(heading(&series.device.name, 13.0).color(series.color));
+                            ui.label(description(&series.device.name).color(series.color));
                             let mut has_model = false;
                             for (model, fit) in series.chart.forecasts.into_iter().enumerate() {
                                 if let Some(fit) = fit.filter(|fit| forecast_available(*fit, now)) {
@@ -1128,7 +1133,7 @@ impl HistoryView {
                     } else {
                         "At cursor"
                     };
-                    ui.label(heading(state, 12.0));
+                    ui.label(caption(state).color(ui.visuals().text_color()));
                     ui.label(caption(platform::exact_date(at)));
                 } else {
                     ui.add(egui::Label::new(caption("Hover to inspect · Click to pin")).truncate());
@@ -1173,7 +1178,7 @@ impl HistoryView {
                         );
                     for series in ordered {
                         ui.horizontal(|ui| {
-                            ui.label(heading(&series.device.name, 12.0).color(series.color));
+                            ui.label(caption(&series.device.name).color(series.color));
                             let reading = chart::reading_at(*series, at);
                             ui.add(egui::Label::new(caption(&reading)).truncate())
                                 .on_hover_text(reading);
@@ -1629,7 +1634,7 @@ impl HistoryView {
                                     device_data.name,
                                     source(&device_data.identity)
                                 )),
-                                emphasis(percent(point.p)),
+                                RichText::new(percent(point.p)),
                                 RichText::new(chart::voltage(point.v)),
                                 RichText::new(if point.c { "Yes" } else { "No" }),
                                 RichText::new(if compact && point.c {
@@ -1994,7 +1999,13 @@ fn summary(
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.spacing_mut().interact_size.y = 14.0;
                                 ui.add_space(25.0);
-                                ui.add(egui::Label::new(heading("Battery level", 13.0)).truncate());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Battery level")
+                                            .font(medium(DESCRIPTION_SIZE)),
+                                    )
+                                    .truncate(),
+                                );
                                 state_label(ui, row);
                             });
                             return;
@@ -2116,7 +2127,7 @@ fn outlook(ui: &mut Ui, forecasts: &[Projection<'_>], now: i64) {
             let Some(end) = fit.eta() else { return };
             let color = projection.color(ui);
             ui.separator();
-            ui.label(heading(&projection.series.device.name, 13.0).color(projection.series.color));
+            ui.label(description(&projection.series.device.name).color(projection.series.color));
             ui.label(caption(projection.name()).color(color));
             ui.label(heading(duration(end - now), 21.0).color(color));
             let endpoint = if fit.latest.c { "Full" } else { "Empty" };

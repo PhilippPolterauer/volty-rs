@@ -102,11 +102,15 @@ pub(super) fn emphasis(text: impl Into<String>) -> RichText {
 }
 
 pub(super) fn description(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(DESCRIPTION_SIZE).weak()
+    RichText::new(text)
+        .font(FontId::proportional(DESCRIPTION_SIZE))
+        .weak()
 }
 
 pub(super) fn metadata(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(METADATA_SIZE).weak()
+    RichText::new(text)
+        .font(FontId::proportional(METADATA_SIZE))
+        .weak()
 }
 
 pub(super) fn animation_seconds() -> f32 {
@@ -234,7 +238,6 @@ pub(super) fn apply_visuals(ctx: &egui::Context, contrast: Option<Palette>) {
             egui::Visuals::light()
         };
         visual.text_options.font_hinting = true;
-        visual.text_options.subpixel_binning = false;
         visual.override_text_color = Some(color(palette.text));
         visual.panel_fill = color(palette.canvas);
         visual.window_fill = color(palette.surface);

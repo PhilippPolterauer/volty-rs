@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 };
 
 use super::super::{
-    design::{description, emphasis, heading, medium, metadata, METADATA_SIZE},
+    design::{description, emphasis, heading, metadata, BODY_SIZE, METADATA_SIZE},
     management::SettingsData,
     model::DashboardSettings,
 };
@@ -409,7 +409,7 @@ impl Settings {
 
     fn index(&mut self, ui: &mut Ui, wide: bool) {
         if wide {
-            ui.label(metadata("SETTINGS").font(medium(METADATA_SIZE)));
+            ui.label(metadata("SETTINGS"));
         }
         for (i, section) in SECTIONS.iter().enumerate() {
             let selected = self.section == i;
@@ -1011,15 +1011,11 @@ fn section_item(
     let gap = 8.0;
     let inset = navigation::SIDEBAR_INSET;
     let foreground = ui.visuals().text_color();
-    let text = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::TextStyle::Button.resolve(ui.style()),
-        foreground,
-    );
+    let (text, label_width) = navigation::tab_label(ui, label, BODY_SIZE, selected);
     let width = if wide {
         ui.available_width()
     } else {
-        text.size().x + icon_size + gap + inset * 2.0
+        label_width + icon_size + gap + inset * 2.0
     };
     let height = if wide {
         40.0

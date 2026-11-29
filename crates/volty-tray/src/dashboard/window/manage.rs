@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 
 use super::{
-    super::design::{description, heading, medium, metadata, METADATA_SIZE},
+    super::design::{description, heading, medium, metadata, DESCRIPTION_SIZE, METADATA_SIZE},
     accent,
     analytics::{battery_bar, cell_ui, device_icon, table_row},
     assets::Icon,
@@ -311,7 +311,7 @@ impl Dashboard {
         cell.allocate_ui_with_layout(vec2(width, 32.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(Label::new(heading(&item.name, 13.0)).truncate());
+            ui.add(Label::new(RichText::new(&item.name).size(DESCRIPTION_SIZE)).truncate());
             ui.add(Label::new(metadata(format!("{status} · {}", last_reading(item)))).truncate());
         });
         let monitored = self.monitored(item);
@@ -573,8 +573,13 @@ impl Dashboard {
                                 Icon::File.show(&mut cell, 18.0, ui.visuals().weak_text_color());
                                 cell.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.add(Label::new(heading(&file.name, 13.0)).truncate())
-                                        .on_hover_text(&file.name);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&file.name).size(DESCRIPTION_SIZE),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&file.name);
                                     let date = file
                                         .created_at
                                         .and_then(|at| i64::try_from(at).ok())

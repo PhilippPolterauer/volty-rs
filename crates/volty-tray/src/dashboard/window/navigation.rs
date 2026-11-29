@@ -1,9 +1,34 @@
-use eframe::egui::{vec2, Color32, Rect, Response, Shape, Stroke, StrokeKind, Ui};
+use std::sync::Arc;
 
+use eframe::egui::{vec2, Color32, FontId, Galley, Rect, Response, Shape, Stroke, StrokeKind, Ui};
+
+use super::super::design::{medium, semibold};
 use super::accent;
 
 pub(super) const RADIUS: u8 = 6;
 pub(super) const SIDEBAR_INSET: f32 = 10.0;
+
+pub(super) fn label_font(size: f32, selected: bool) -> FontId {
+    if selected {
+        semibold(size)
+    } else {
+        medium(size)
+    }
+}
+
+pub(super) fn tab_label(ui: &Ui, label: &str, size: f32, selected: bool) -> (Arc<Galley>, f32) {
+    let layout = |selected| {
+        ui.painter().layout_no_wrap(
+            label.to_owned(),
+            label_font(size, selected),
+            Color32::PLACEHOLDER,
+        )
+    };
+    let text = layout(selected);
+    // Reserve both weights so tabs stay in place when selection changes.
+    let width = text.size().x.max(layout(!selected).size().x);
+    (text, width)
+}
 
 pub(super) fn surface(
     ui: &Ui,
