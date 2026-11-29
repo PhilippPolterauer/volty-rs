@@ -1,24 +1,20 @@
 use eframe::egui::{
-    self, pos2, vec2, PointerButton, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2, PointerButton, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
     ViewportCommand, WidgetInfo,
+};
+
+use super::{
+    super::design::{BODY_SIZE, DESCRIPTION_SIZE},
+    navigation,
 };
 
 pub(super) const DRAG_SENSE: Sense = Sense::CLICK.union(Sense::DRAG);
 pub(super) const HEADER_HEIGHT: f32 = super::CONTROL_HEIGHT as f32 + 20.0;
 
 pub(super) fn tab(ui: &mut Ui, label: &str, active: bool, compact: bool) -> Response {
-    let size = if compact { 13.0 } else { 14.0 };
+    let size = if compact { DESCRIPTION_SIZE } else { BODY_SIZE };
     let padding = if compact { 10.0 } else { 14.0 };
-    let normal = egui::FontId::proportional(size);
-    let mut selected = egui::TextStyle::Heading.resolve(ui.style());
-    selected.size = size;
-
-    let painter = ui.painter();
-    let inactive_text =
-        painter.layout_no_wrap(label.to_owned(), normal, egui::Color32::PLACEHOLDER);
-    let active_text =
-        painter.layout_no_wrap(label.to_owned(), selected, egui::Color32::PLACEHOLDER);
-    let label_width = inactive_text.size().x.max(active_text.size().x);
+    let (text, label_width) = navigation::tab_label(ui, label, size, active);
     let (rect, response) = ui.allocate_exact_size(
         vec2(label_width + padding * 2.0, HEADER_HEIGHT),
         Sense::click(),
@@ -32,7 +28,6 @@ pub(super) fn tab(ui: &mut Ui, label: &str, active: bool, compact: bool) -> Resp
         painter.rect_stroke(highlight, 4, Stroke::new(1.0, accent), StrokeKind::Inside);
     }
 
-    let text = if active { active_text } else { inactive_text };
     let color = if response.is_pointer_button_down_on() {
         accent
     } else if active || response.hovered() {

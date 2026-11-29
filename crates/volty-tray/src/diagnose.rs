@@ -2,7 +2,8 @@ use std::{error::Error, io, mem, ptr};
 
 use windows_sys::Win32::{
     Foundation::{
-        GetLastError, GlobalFree, SetLastError, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+        GetLastError, GlobalFree, SetLastError, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+        WPARAM,
     },
     System::{
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
@@ -10,16 +11,22 @@ use windows_sys::Win32::{
         Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         SystemServices::SS_ETCHEDHORZ,
     },
-    UI::WindowsAndMessaging::{
-        CreateWindowExW, GetClientRect, MoveWindow, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE,
-        ES_NOHIDESEL, ES_READONLY, MINMAXINFO, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-        WM_CTLCOLORSTATIC, WM_DESTROY, WM_GETMINMAXINFO, WM_NCCREATE, WM_SIZE, WS_CHILD,
-        WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    UI::{
+        HiDpi::{GetDpiForSystem, GetDpiForWindow},
+        WindowsAndMessaging::{
+            CreateWindowExW, GetClientRect, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE,
+            ES_NOHIDESEL, ES_READONLY, MINMAXINFO, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+            WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCCREATE, WM_SIZE,
+            WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+        },
     },
 };
 
 use crate::{
-    native_ui::{edit_control_color, set_control_font, static_control_color, FontSet},
+    native_ui::{
+        apply_dpi_bounds, control_rect_for_dpi, edit_control_color, monitor_work_area,
+        move_control, scale_for_dpi, set_control_font, static_control_color, FontSet,
+    },
     win32,
 };
 
@@ -34,18 +41,24 @@ const CLOSE_ID: usize = 1003;
 const CLIPBOARD_UNICODE_TEXT: u32 = 13;
 const ISSUE_URL: &str = "https://github.com/PhilippPolterauer/volty-rs/issues/new?title=Volty%20diagnostics&body=Please%20describe%20what%20happened%2C%20then%20paste%20the%20diagnostic%20log%20from%20Volty%20Diagnose.";
 const CONTENT_MARGIN: i32 = 24;
-const HEADING_X: i32 = 24;
-const HEADING_Y: i32 = 20;
-const HEADING_WIDTH: i32 = 820;
-const HEADING_HEIGHT: i32 = 38;
-const DESCRIPTION_X: i32 = 26;
-const DESCRIPTION_Y: i32 = 64;
-const DESCRIPTION_WIDTH: i32 = 820;
-const DESCRIPTION_HEIGHT: i32 = 24;
-const DIVIDER_X: i32 = 24;
-const DIVIDER_Y: i32 = 96;
-const DIVIDER_WIDTH: i32 = 900;
-const DIVIDER_HEIGHT: i32 = 2;
+const HEADING_RECT: ControlGeometry = ControlGeometry {
+    x: 24,
+    y: 20,
+    width: 820,
+    height: 38,
+};
+const DESCRIPTION_RECT: ControlGeometry = ControlGeometry {
+    x: 26,
+    y: 64,
+    width: 820,
+    height: 24,
+};
+const DIVIDER_RECT: ControlGeometry = ControlGeometry {
+    x: 24,
+    y: 96,
+    width: 900,
+    height: 2,
+};
 const REPORT_TOP: i32 = 108;
 const REPORT_BOTTOM_GAP: i32 = 20;
 const MIN_REPORT_HEIGHT: i32 = 100;
@@ -66,6 +79,9 @@ const BUTTON_INITIAL_Y: i32 = 0;
 
 struct DiagnoseWindow {
     report: Vec<u16>,
+    heading: HWND,
+    description: HWND,
+    divider: HWND,
     report_view: HWND,
     status: HWND,
     copy_button: HWND,
@@ -96,16 +112,21 @@ pub fn show_diagnose_window(report: &str) -> Result<(), Box<dyn Error>> {
     }
     win32::register_window_class(&class_name, window_proc, instance)?;
 
-    let fonts = FontSet::new()?;
+    // SAFETY: this thread is per-monitor aware; the initial size is based on the primary display.
+    let dpi = unsafe { GetDpiForSystem() };
+    let (width, height) = fit_window_size(ptr::null_mut(), WINDOW_WIDTH, WINDOW_HEIGHT, dpi);
     let mut state = Box::new(DiagnoseWindow {
         report: win32::to_wide(report),
+        heading: ptr::null_mut(),
+        description: ptr::null_mut(),
+        divider: ptr::null_mut(),
         report_view: ptr::null_mut(),
         status: ptr::null_mut(),
         copy_button: ptr::null_mut(),
         issue_button: ptr::null_mut(),
         close_button: ptr::null_mut(),
         create_complete: false,
-        fonts,
+        fonts: FontSet::new_for_dpi(dpi)?,
     });
     // SAFETY: class/title are NUL-terminated and live through creation; the Box-backed state pointer
     // remains valid for every synchronous creation callback and until the window is destroyed.
@@ -117,8 +138,8 @@ pub fn show_diagnose_window(report: &str) -> Result<(), Box<dyn Error>> {
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
+            width,
+            height,
             ptr::null_mut(),
             ptr::null_mut(),
             instance,
@@ -129,7 +150,7 @@ pub fn show_diagnose_window(report: &str) -> Result<(), Box<dyn Error>> {
         return Err(io::Error::last_os_error().into());
     }
 
-    if let Err(error) = create_controls(window, instance, &mut state) {
+    if let Err(error) = create_controls(window, instance, &mut state, dpi) {
         if let Err(destroy_error) = win32::destroy_window(window) {
             if let Err(clear_error) = win32::clear_window_state(window) {
                 eprintln!("Volty could not detach diagnostic-window state: {clear_error}");
@@ -149,58 +170,42 @@ fn create_controls(
     window: HWND,
     instance: HINSTANCE,
     state: &mut DiagnoseWindow,
+    initial_dpi: u32,
 ) -> Result<(), Box<dyn Error>> {
     create_header(window, instance, state)?;
     create_report_view(window, instance, state)?;
     create_footer_status(window, instance, state)?;
     create_action_buttons(window, instance, state)?;
+    // SAFETY: the window was just created and may have been placed on a different monitor.
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    if dpi != initial_dpi {
+        state.fonts = FontSet::new_for_dpi(dpi)?;
+    }
+    apply_fonts(state, &state.fonts);
     layout_controls(window, state)?;
     Ok(())
 }
 
-fn create_header(window: HWND, instance: HINSTANCE, state: &DiagnoseWindow) -> io::Result<()> {
+fn create_header(window: HWND, instance: HINSTANCE, state: &mut DiagnoseWindow) -> io::Result<()> {
     let heading_text = win32::to_wide("Diagnostic report");
     let description_text = win32::to_wide("Review the report before sharing.");
-    let heading = win32::create_static_control(
-        window,
-        instance,
-        &heading_text,
-        WS_VISIBLE,
-        win32::ControlRect {
-            x: HEADING_X,
-            y: HEADING_Y,
-            width: HEADING_WIDTH,
-            height: HEADING_HEIGHT,
-        },
-    )?;
-    set_control_font(heading, state.fonts.heading);
-
-    let description = win32::create_static_control(
+    state.heading =
+        win32::create_static_control(window, instance, &heading_text, WS_VISIBLE, HEADING_RECT)?;
+    state.description = win32::create_static_control(
         window,
         instance,
         &description_text,
         WS_VISIBLE,
-        win32::ControlRect {
-            x: DESCRIPTION_X,
-            y: DESCRIPTION_Y,
-            width: DESCRIPTION_WIDTH,
-            height: DESCRIPTION_HEIGHT,
-        },
+        DESCRIPTION_RECT,
     )?;
-    set_control_font(description, state.fonts.body);
 
     let empty_text = win32::to_wide("");
-    win32::create_static_control(
+    state.divider = win32::create_static_control(
         window,
         instance,
         &empty_text,
         WS_VISIBLE | SS_ETCHEDHORZ,
-        win32::ControlRect {
-            x: DIVIDER_X,
-            y: DIVIDER_Y,
-            width: DIVIDER_WIDTH,
-            height: DIVIDER_HEIGHT,
-        },
+        DIVIDER_RECT,
     )?;
     Ok(())
 }
@@ -234,7 +239,6 @@ fn create_report_view(
             id: 0,
         },
     )?;
-    set_control_font(state.report_view, state.fonts.monospace);
     Ok(())
 }
 
@@ -256,7 +260,6 @@ fn create_footer_status(
             height: STATUS_HEIGHT,
         },
     )?;
-    set_control_font(state.status, state.fonts.body);
     Ok(())
 }
 
@@ -304,10 +307,21 @@ fn create_action_buttons(
             height: BUTTON_HEIGHT,
         },
     )?;
-    set_control_font(state.copy_button, state.fonts.body);
-    set_control_font(state.issue_button, state.fonts.body);
-    set_control_font(state.close_button, state.fonts.body);
     Ok(())
+}
+
+fn apply_fonts(state: &DiagnoseWindow, fonts: &FontSet) {
+    for (control, font) in [
+        (state.heading, fonts.heading),
+        (state.description, fonts.body_small),
+        (state.report_view, fonts.monospace),
+        (state.status, fonts.body_small),
+        (state.copy_button, fonts.body),
+        (state.issue_button, fonts.body),
+        (state.close_button, fonts.body),
+    ] {
+        set_control_font(control, font);
+    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -326,7 +340,15 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_CTLCOLORSTATIC => static_control_color(wparam),
         WM_CTLCOLOREDIT => edit_control_color(wparam),
-        WM_GETMINMAXINFO => handle_min_max_info(lparam),
+        WM_GETMINMAXINFO => handle_min_max_info(window, lparam),
+        WM_DPICHANGED => {
+            // SAFETY: WM_DPICHANGED supplies a valid pointer to the suggested outer RECT.
+            let suggested = unsafe { *(lparam as *const RECT) };
+            if let Err(error) = update_dpi(window, (wparam & 0xffff) as u32, suggested) {
+                eprintln!("Volty could not rescale the Diagnose window: {error}");
+            }
+            0
+        }
         WM_SIZE => handle_resize(window),
         WM_COMMAND => handle_command(window, message, wparam, lparam),
         WM_CLOSE => destroy_window(window),
@@ -335,13 +357,39 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-fn handle_min_max_info(lparam: LPARAM) -> LRESULT {
+fn handle_min_max_info(window: HWND, lparam: LPARAM) -> LRESULT {
     let limits_ptr = ptr::with_exposed_provenance_mut::<MINMAXINFO>(lparam.cast_unsigned());
     // SAFETY: WM_GETMINMAXINFO provides a writable MINMAXINFO at lParam.
     let limits = unsafe { &mut *limits_ptr };
-    limits.ptMinTrackSize.x = MIN_WINDOW_WIDTH;
-    limits.ptMinTrackSize.y = MIN_WINDOW_HEIGHT;
+    // SAFETY: the message is for this live top-level window.
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    (limits.ptMinTrackSize.x, limits.ptMinTrackSize.y) =
+        fit_window_size(window, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, dpi);
     0
+}
+
+fn fit_window_size(window: HWND, width: i32, height: i32, dpi: u32) -> (i32, i32) {
+    let width = scale_for_dpi(width, dpi);
+    let height = scale_for_dpi(height, dpi);
+    monitor_work_area(window).map_or((width, height), |area| {
+        (
+            width.min(area.right - area.left),
+            height.min(area.bottom - area.top),
+        )
+    })
+}
+
+fn update_dpi(window: HWND, dpi: u32, suggested: RECT) -> io::Result<()> {
+    apply_dpi_bounds(window, suggested)?;
+    let state_ptr = win32::window_state::<DiagnoseWindow>(window);
+    // SAFETY: GWLP_USERDATA refers to the window's boxed state on this thread.
+    if let Some(state) = unsafe { state_ptr.as_mut() }.filter(|state| state.create_complete) {
+        let fonts = FontSet::new_for_dpi(dpi)?;
+        apply_fonts(state, &fonts);
+        state.fonts = fonts;
+        layout_controls(window, state)?;
+    }
+    Ok(())
 }
 
 fn handle_resize(window: HWND) -> LRESULT {
@@ -456,28 +504,24 @@ fn layout_controls(window: HWND, state: &DiagnoseWindow) -> Result<(), io::Error
         return Err(io::Error::last_os_error());
     }
 
-    let layout = diagnose_geometry(client.right - client.left, client.bottom - client.top);
+    // SAFETY: window is the live top-level HWND that owns the controls.
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    let to_logical = |value| value * 96 / dpi as i32;
+    let layout = diagnose_geometry(
+        to_logical(client.right - client.left),
+        to_logical(client.bottom - client.top),
+    );
     for (control, geometry) in [
+        (state.heading, HEADING_RECT),
+        (state.description, DESCRIPTION_RECT),
+        (state.divider, DIVIDER_RECT),
         (state.report_view, layout.report),
         (state.status, layout.status),
         (state.copy_button, layout.copy_button),
         (state.issue_button, layout.issue_button),
         (state.close_button, layout.close_button),
     ] {
-        // SAFETY: each handle is a live child control created for this window.
-        if unsafe {
-            MoveWindow(
-                control,
-                geometry.x,
-                geometry.y,
-                geometry.width,
-                geometry.height,
-                1,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        move_control(control, control_rect_for_dpi(geometry, dpi))?;
     }
 
     Ok(())

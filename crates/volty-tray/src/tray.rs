@@ -446,8 +446,10 @@ fn append_tray_menu_items(
         .map_err(|error| {
             TrayError::new(format!("could not add monitored-devices menu: {error}"))
         })?;
-    menu.append(&items.open_dashboard_item)
-        .map_err(|error| TrayError::new(format!("could not add dashboard action: {error}")))?;
+    if cfg!(feature = "dashboard") {
+        menu.append(&items.open_dashboard_item)
+            .map_err(|error| TrayError::new(format!("could not add dashboard action: {error}")))?;
+    }
     menu.append(&items.settings_item)
         .map_err(|error| TrayError::new(format!("could not add Settings action: {error}")))?;
     menu.append(&items.show_advanced_options_item)
@@ -834,8 +836,13 @@ impl TrayController {
                 ..
             } = event
             {
+                let action = if cfg!(feature = "dashboard") {
+                    TrayAction::OpenDashboard
+                } else {
+                    TrayAction::OpenSettings
+                };
                 self.actions_tx
-                    .send(TrayAction::OpenDashboard)
+                    .send(action)
                     .map_err(|_| TrayError::new("tray action receiver has been dropped"))?;
                 handled += 1;
             }
@@ -845,7 +852,9 @@ impl TrayController {
 
     fn action_for_menu_id(&self, id: MenuItemId) -> Option<TrayAction> {
         match id {
-            MenuItemId::OpenDashboard => Some(TrayAction::OpenDashboard),
+            MenuItemId::OpenDashboard => {
+                cfg!(feature = "dashboard").then_some(TrayAction::OpenDashboard)
+            }
             MenuItemId::Discover => Some(TrayAction::DiscoverDevicesNow),
             MenuItemId::Configuration => Some(TrayAction::OpenConfiguration),
             MenuItemId::LogFile => Some(TrayAction::OpenLogFile),
@@ -1068,8 +1077,13 @@ fn tooltip_for_devices(summary: &str, tooltip_statuses: &[String]) -> String {
     if details.encode_utf16().count() <= MAX_TOOLTIP_UTF16_UNITS {
         return details;
     }
+    let page = if cfg!(feature = "dashboard") {
+        "dashboard"
+    } else {
+        "Settings"
+    };
     shorten_tooltip(&format!(
-        "{summary}; left-click for dashboard, right-click for device stats"
+        "{summary}; left-click for {page}, right-click for device stats"
     ))
 }
 
@@ -1178,8 +1192,12 @@ mod tests {
         let basic_ids = menu_item_ids(&tray_menu.menu);
         assert!(basic_ids.contains(&MenuItemId::ShowAdvancedOptions.as_id()));
         assert!(basic_ids.contains(&MenuItemId::MonitoredDevices.as_id()));
-        assert!(basic_ids.contains(&MenuItemId::OpenDashboard.as_id()));
+        assert_eq!(
+            basic_ids.contains(&MenuItemId::OpenDashboard.as_id()),
+            cfg!(feature = "dashboard"),
+        );
         assert!(basic_ids.contains(&MenuItemId::Settings.as_id()));
+        assert!(basic_ids.contains(&MenuItemId::About.as_id()));
         assert_eq!(
             basic_ids.iter().any(|id| id == "volty.check-for-updates"),
             cfg!(feature = "self-update")
@@ -1191,7 +1209,7 @@ mod tests {
                 .unwrap()
                 < basic_ids
                     .iter()
-                    .position(|id| id == &MenuItemId::OpenDashboard.as_id())
+                    .position(|id| id == &MenuItemId::Settings.as_id())
                     .unwrap()
         );
         for id in [
@@ -1331,7 +1349,11 @@ mod tests {
 
         let overflow = vec![format!("{}{}", "🙂".repeat(32), "x".repeat(64))];
         let tooltip = tooltip_for_devices("summary", &overflow);
-        assert!(tooltip.contains("left-click for dashboard, right-click for device stats"));
+        assert!(tooltip.contains(if cfg!(feature = "dashboard") {
+            "left-click for dashboard, right-click for device stats"
+        } else {
+            "left-click for Settings, right-click for device stats"
+        }));
         assert!(tooltip.encode_utf16().count() <= MAX_TOOLTIP_UTF16_UNITS);
     }
 
@@ -1341,6 +1363,6 @@ mod tests {
         let tooltip = tooltip_for_devices("2 devices monitored", &statuses);
 
         assert!(tooltip.encode_utf16().count() <= MAX_TOOLTIP_UTF16_UNITS);
-        assert!(tooltip.contains("left-click for dashboard, right-click for device stats"));
+        assert!(tooltip.contains("right-click for device stats"));
     }
 }

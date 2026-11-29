@@ -1,8 +1,13 @@
-use eframe::egui::{self, Align, Color32, Layout, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Align, Color32, Layout, ScrollArea, Ui};
 
-use super::{analytics::heading, assets::Icon, card, settings, GAP};
+use super::{
+    super::design::{heading, metadata},
+    assets::Icon,
+    card, settings, GAP,
+};
 
 const GITHUB_URL: &str = "https://github.com/PhilippPolterauer/volty-rs";
+const INTER_LICENSE: &str = include_str!("../../../assets/fonts/Inter-OFL.txt");
 
 pub(super) fn show(ui: &mut Ui) {
     ScrollArea::vertical()
@@ -19,18 +24,15 @@ pub(super) fn show(ui: &mut Ui) {
                     |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing.y = GAP as f32;
-                        ui.label(heading(ui, "About Volty", 27.0));
+                        ui.label(heading("About Volty", 27.0));
                         ui.add_space(4.0);
                         card(ui, |ui| {
                             ui.horizontal(|ui| {
                                 Icon::Brand.show(ui, 48.0, Color32::WHITE);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(heading(ui, "Volty", 20.0));
-                                    ui.label(
-                                        RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
-                                            .weak(),
-                                    );
+                                    ui.label(heading("Volty", 20.0));
+                                    ui.label(metadata(concat!("Version ", env!("CARGO_PKG_VERSION"))));
                                 });
                             });
                             ui.label("Volty monitors the battery level of supported devices from the Windows system tray.");
@@ -42,6 +44,9 @@ pub(super) fn show(ui: &mut Ui) {
                                 120.0,
                                 |ui| { ui.hyperlink_to("Star on GitHub", GITHUB_URL); },
                             );
+                            ui.collapsing(metadata("Inter font license"), |ui| {
+                                ui.label(INTER_LICENSE);
+                            });
                         });
                     },
                 );

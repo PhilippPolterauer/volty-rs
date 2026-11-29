@@ -53,15 +53,17 @@ fn main() {
     #[cfg(windows)]
     let cli_mode = matches!(
         command.as_deref(),
-        Some("hid" | "capture" | "history" | "dashboard" | "ui-preview")
+        Some("hid" | "capture" | "history" | "dashboard" | "settings" | "about" | "ui-preview")
     );
     #[cfg(windows)]
-    let dashboard_window_mode = std::env::args()
-        .skip(2)
-        .any(|argument| matches!(argument.as_str(), "--window" | "--settings" | "--about"))
+    let dashboard_window_mode = cfg!(feature = "dashboard")
+        && std::env::args()
+            .skip(2)
+            .any(|argument| matches!(argument.as_str(), "--window" | "--settings" | "--about"))
         && command.as_deref() == Some("dashboard");
     #[cfg(windows)]
     let dashboard_window_mode = dashboard_window_mode
+        || matches!(command.as_deref(), Some("settings" | "about"))
         || preview && !std::env::args().any(|arg| arg == "--help" || arg == "-h");
 
     #[cfg(windows)]
@@ -227,6 +229,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("history") => return history::run_cli(&args.collect::<Vec<_>>()),
         #[cfg(windows)]
         Some("dashboard") => return dashboard::run_cli(&args.collect::<Vec<_>>()),
+        #[cfg(windows)]
+        Some(command @ ("settings" | "about")) => {
+            if let Some(argument) = args.next() {
+                return Err(format!("Unexpected argument for {command}: {argument}").into());
+            }
+            let page = if command == "settings" {
+                dashboard::Page::Settings
+            } else {
+                dashboard::Page::About
+            };
+            return dashboard::open_local_window(page);
+        }
         #[cfg(all(windows, feature = "ui-preview"))]
         Some("ui-preview") => return dashboard::run_preview(&args.collect::<Vec<_>>()),
         #[cfg(all(windows, not(feature = "ui-preview")))]
@@ -373,7 +387,7 @@ impl DashboardActivationEvent {
             ShowWindow, SW_RESTORE,
         };
 
-        let title = crate::win32::to_wide("Volty Dashboard");
+        let title = crate::win32::to_wide(dashboard::WINDOW_TITLE);
         // SAFETY: title is a NUL-terminated string; a null class name searches by title.
         let window = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
         if !window.is_null() {

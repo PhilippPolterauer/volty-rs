@@ -91,18 +91,13 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn start(
-        ctx: Context,
-        backend: DashboardBackend,
-    ) -> io::Result<(Self, super::settings::Worker)> {
+    pub(super) fn start(ctx: Context, backend: Arc<DashboardBackend>) -> io::Result<Self> {
         let (send, requests) = mpsc::sync_channel(1);
         let (responses, receive) = mpsc::channel();
         let (load, loads) = mpsc::sync_channel(1);
         let (loaded, snapshots) = mpsc::channel();
         let (export, export_requests) = mpsc::sync_channel::<ExportRequest>(1);
         let (exported, exports) = mpsc::channel();
-        let backend = Arc::new(backend);
-        let settings = super::settings::Worker::start(ctx.clone(), Arc::clone(&backend))?;
         let read_backend = Arc::clone(&backend);
         let repaint = ctx.clone();
         thread::Builder::new()
@@ -150,17 +145,14 @@ impl Worker {
                     repaint.request_repaint();
                 }
             })?;
-        Ok((
-            Self {
-                send,
-                receive,
-                load,
-                snapshots,
-                export,
-                exports,
-            },
-            settings,
-        ))
+        Ok(Self {
+            send,
+            receive,
+            load,
+            snapshots,
+            export,
+            exports,
+        })
     }
 
     pub(super) fn send(&self, action: Action) -> io::Result<()> {
@@ -552,7 +544,7 @@ mod tests {
         );
 
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let (worker, _settings) = Worker::start(Context::default(), backend).unwrap();
+        let worker = Worker::start(Context::default(), Arc::new(backend)).unwrap();
         worker.load(1, false).unwrap();
         let export = directory.join("history.csv");
         std::fs::write(&export, "previous export").unwrap();

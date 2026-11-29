@@ -3,8 +3,9 @@ use eframe::egui::{
 };
 
 use super::{
+    super::design::{description, heading, medium, metadata, DESCRIPTION_SIZE, METADATA_SIZE},
     accent,
-    analytics::{battery_bar, cell_ui, device_icon, heading, table_row},
+    analytics::{battery_bar, cell_ui, device_icon, table_row},
     assets::Icon,
     card, day_picker, live_device, live_percent, platform, settings, Action, CleanupKind,
     Dashboard, DashboardData, GAP,
@@ -193,7 +194,7 @@ impl Dashboard {
                     ui.spacing_mut().button_padding.x = 0.0;
                     if ui
                         .add(
-                            Button::new(RichText::new(label).size(12.0).weak())
+                            Button::new(metadata(label).font(medium(METADATA_SIZE)))
                                 .frame(false)
                                 .truncate(),
                         )
@@ -257,15 +258,11 @@ impl Dashboard {
                         }
                     });
             });
-            ui.label(
-                RichText::new(format!(
-                    "{} of {} registered devices",
-                    rows.len(),
-                    data.inventory.len()
-                ))
-                .size(12.0)
-                .weak(),
-            );
+            ui.label(metadata(format!(
+                "{} of {} registered devices",
+                rows.len(),
+                data.inventory.len()
+            )));
         });
     }
 
@@ -314,15 +311,8 @@ impl Dashboard {
         cell.allocate_ui_with_layout(vec2(width, 32.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(Label::new(heading(ui, &item.name, 13.0)).truncate());
-            ui.add(
-                Label::new(
-                    RichText::new(format!("{status} · {}", last_reading(item)))
-                        .size(11.0)
-                        .weak(),
-                )
-                .truncate(),
-            );
+            ui.add(Label::new(RichText::new(&item.name).size(DESCRIPTION_SIZE)).truncate());
+            ui.add(Label::new(metadata(format!("{status} · {}", last_reading(item)))).truncate());
         });
         let monitored = self.monitored(item);
         cell_ui(ui, monitoring).label(if monitored { "Enabled" } else { "Paused" });
@@ -361,7 +351,7 @@ impl Dashboard {
             ui.spacing_mut().item_spacing.y = 5.0;
             let selected = super::selected_inventory(data, self.selected.as_deref());
             ui.horizontal(|ui| {
-                ui.label(heading(ui, "Device details", 16.0));
+                ui.label(heading("Device details", 16.0));
                 let Some(item) = selected else { return };
                 let feedback = match &self.preference_status {
                     Some((identity, result)) if *identity == item.identity => match result {
@@ -379,10 +369,8 @@ impl Dashboard {
                 };
                 if let Some((message, color)) = feedback {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(
-                            Label::new(RichText::new(message).size(12.0).color(color)).truncate(),
-                        )
-                        .on_hover_text(message);
+                        ui.add(Label::new(metadata(message).color(color)).truncate())
+                            .on_hover_text(message);
                     });
                 }
             });
@@ -409,7 +397,7 @@ impl Dashboard {
                     });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(heading(ui, &item.name, 18.0));
+                    ui.label(heading(&item.name, 18.0));
                     ui.horizontal(|ui| {
                         if status == "Charging" {
                             Icon::Bolt.show(ui, 12.0, super::analytics::charging_color(ui));
@@ -419,7 +407,7 @@ impl Dashboard {
                         } else {
                             status.to_owned()
                         };
-                        ui.label(RichText::new(label).size(12.0).weak());
+                        ui.label(metadata(label));
                     });
                 });
             });
@@ -472,7 +460,7 @@ impl Dashboard {
                 }
             });
             ui.separator();
-            ui.label(RichText::new("Destructive actions").size(12.0).weak());
+            ui.label(metadata("Destructive actions"));
             ui.horizontal_wrapped(|ui| {
                 for (label, preferences) in [("Delete history…", false), ("Forget device…", true)]
                 {
@@ -491,7 +479,7 @@ impl Dashboard {
                     }
                 }
             });
-            ui.label(RichText::new("Delete history removes stored readings. Forget device also resets saved preferences.").size(12.0).weak());
+            ui.label(metadata("Delete history removes stored readings. Forget device also resets saved preferences."));
             action
         })
     }
@@ -585,19 +573,21 @@ impl Dashboard {
                                 Icon::File.show(&mut cell, 18.0, ui.visuals().weak_text_color());
                                 cell.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.add(Label::new(heading(ui, &file.name, 13.0)).truncate())
-                                        .on_hover_text(&file.name);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&file.name).size(DESCRIPTION_SIZE),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&file.name);
                                     let date = file
                                         .created_at
                                         .and_then(|at| i64::try_from(at).ok())
                                         .map(platform::summary_date);
-                                    let metadata =
+                                    let details =
                                         format!("{} · {} bytes", file.kind, grouped(file.bytes));
-                                    ui.add(
-                                        Label::new(RichText::new(&metadata).size(11.0).weak())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(date.unwrap_or(metadata));
+                                    ui.add(Label::new(metadata(&details)).truncate())
+                                        .on_hover_text(date.unwrap_or(details));
                                 });
                                 if cell_ui(ui, button)
                                     .add_enabled(enabled, danger(ui, "Delete…"))
@@ -689,16 +679,16 @@ impl Dashboard {
 fn metric(ui: &mut Ui, label: &str, value: String, size: f32) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(RichText::new(label).size(12.0).weak());
-        ui.label(heading(ui, value, size));
+        ui.label(metadata(label));
+        ui.label(heading(value, size));
     });
 }
 
 fn section(ui: &mut Ui, title: &str, subtitle: &str, size: f32) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(heading(ui, title, size));
-        ui.label(RichText::new(subtitle).size(13.0).weak());
+        ui.label(heading(title, size));
+        ui.label(description(subtitle));
     });
 }
 

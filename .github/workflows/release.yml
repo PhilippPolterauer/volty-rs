@@ -13,8 +13,10 @@ concurrency:
 
 jobs:
   windows-release:
-    name: Build Windows standalone, Store, and WinGet packages
+    name: Build Windows release packages
     runs-on: windows-latest
+    env:
+      TRAY_ONLY: ${{ contains(github.ref_name, '-tray-only.') }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -56,14 +58,30 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace --all-features --locked
 
+      - name: Lint tray-only configuration
+        if: env.TRAY_ONLY == 'true'
+        run: cargo clippy -p volty-tray --all-targets --locked --no-default-features --features bluetooth -- -D warnings
+
+      - name: Test tray-only configuration
+        if: env.TRAY_ONLY == 'true'
+        run: cargo test -p volty-tray --locked --no-default-features --features bluetooth
+
       - name: Build release executable
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc --package volty-tray
+        shell: pwsh
+        run: |
+          $features = @()
+          if ($env:TRAY_ONLY -eq 'true') {
+            $features = @('--no-default-features', '--features', 'bluetooth')
+          }
+          cargo build --locked --release --target x86_64-pc-windows-msvc --package volty-tray @features
 
       - name: Build Microsoft Store package without self-updates
+        if: env.TRAY_ONLY != 'true'
         shell: pwsh
         run: ./scripts/build-msix.ps1 -OutputDirectory "dist/msix/$env:GITHUB_REF_NAME"
 
       - name: Build portable WinGet package and manifests
+        if: env.TRAY_ONLY != 'true'
         shell: pwsh
         env:
           RELEASE_REPOSITORY: ${{ github.repository }}
@@ -91,23 +109,38 @@ jobs:
         run: |
           $assetName = "Volty-$env:GITHUB_REF_NAME-x86_64-pc-windows-msvc.exe"
           $dist = Join-Path $env:GITHUB_WORKSPACE "dist"
-          $storeDist = Join-Path $dist "msix/$env:GITHUB_REF_NAME"
           $assets = @(
             (Join-Path $dist $assetName)
             (Join-Path $dist "${assetName}.sha256")
-            (Join-Path $dist "Volty-$env:GITHUB_REF_NAME-winget-x64.zip")
-            (Join-Path $dist "Volty-$env:GITHUB_REF_NAME-winget-manifests.zip")
           )
-          foreach ($extension in @("msixupload", "msixbundle")) {
-            $packages = @(Get-ChildItem -LiteralPath $storeDist -Filter "Volty_*_x64.$extension" -File)
-            if ($packages.Count -ne 1) {
-              throw "Expected exactly one .$extension package, found $($packages.Count)."
+          if ($env:TRAY_ONLY -ne 'true') {
+            $assets += @(
+              (Join-Path $dist "Volty-$env:GITHUB_REF_NAME-winget-x64.zip")
+              (Join-Path $dist "Volty-$env:GITHUB_REF_NAME-winget-manifests.zip")
+            )
+            $storeDist = Join-Path $dist "msix/$env:GITHUB_REF_NAME"
+            foreach ($extension in @("msixupload", "msixbundle")) {
+              $packages = @(Get-ChildItem -LiteralPath $storeDist -Filter "Volty_*_x64.$extension" -File)
+              if ($packages.Count -ne 1) {
+                throw "Expected exactly one .$extension package, found $($packages.Count)."
+              }
+              $assets += $packages[0].FullName
             }
-            $assets += $packages[0].FullName
           }
           $releaseJson = gh release view $env:GITHUB_REF_NAME --json isDraft,assets 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes
+            if ($env:TRAY_ONLY -eq 'true') {
+              $version = [regex]::Escape($env:GITHUB_REF_NAME.Substring(1))
+              $changelog = Get-Content -LiteralPath CHANGELOG.md -Raw
+              $section = [regex]::Match($changelog, "(?ms)^## \[$version\][^\r\n]*\r?\n(?<notes>.*?)(?=^## |\z)")
+              $notes = $section.Groups['notes'].Value.Trim()
+              if (-not $notes) {
+                throw "CHANGELOG.md needs a nonempty section for $env:GITHUB_REF_NAME."
+              }
+              $notes | gh release create $env:GITHUB_REF_NAME --draft --verify-tag --prerelease --latest=false --title "Volty $env:GITHUB_REF_NAME (Tray only)" --notes-file -
+            } else {
+              gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes
+            }
             if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
             }

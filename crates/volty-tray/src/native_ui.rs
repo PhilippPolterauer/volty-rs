@@ -1,16 +1,20 @@
 use std::{ffi::c_void, io, ptr};
 
 use windows_sys::Win32::{
-    Foundation::{COLORREF, HWND, LRESULT, WPARAM},
+    Foundation::{COLORREF, HWND, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        CreateFontW, DeleteObject, GetSysColor, GetSysColorBrush, SetBkMode, SetTextColor,
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET,
-        DEFAULT_PITCH, FF_DONTCARE, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
+        CreateFontW, DeleteObject, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
+        MonitorFromWindow, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+        COLOR_WINDOW, COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, HFONT,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS,
+        TRANSPARENT,
     },
-    UI::WindowsAndMessaging::{SendMessageW, WM_SETFONT},
+    UI::WindowsAndMessaging::{
+        MoveWindow, SendMessageW, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, WM_SETFONT,
+    },
 };
 
-use crate::win32::to_wide;
+use crate::win32::{to_wide, ControlRect};
 
 const NORMAL_FONT_WEIGHT: i32 = 400;
 const SEMIBOLD_FONT_WEIGHT: i32 = 600;
@@ -20,27 +24,22 @@ pub struct FontSet {
     pub body_small: HFONT,
     pub heading: HFONT,
     pub monospace: HFONT,
-    pub section: HFONT,
 }
 
 impl FontSet {
-    pub fn new() -> io::Result<Self> {
-        Self::new_for_dpi(96)
-    }
-
     pub fn new_for_dpi(dpi: u32) -> io::Result<Self> {
-        let body = create_font(scale_font_height(-16, dpi), NORMAL_FONT_WEIGHT, "Segoe UI")?;
-        let body_small =
-            match create_font(scale_font_height(-14, dpi), NORMAL_FONT_WEIGHT, "Segoe UI") {
-                Ok(font) => font,
-                Err(error) => {
-                    // SAFETY: this newly created font has not been selected into a device context.
-                    delete_font(body);
-                    return Err(error);
-                }
-            };
+        let body = create_font(scale_for_dpi(-14, dpi), NORMAL_FONT_WEIGHT, "Segoe UI")?;
+        let body_small = match create_font(scale_for_dpi(-13, dpi), NORMAL_FONT_WEIGHT, "Segoe UI")
+        {
+            Ok(font) => font,
+            Err(error) => {
+                // SAFETY: this newly created font has not been selected into a device context.
+                delete_font(body);
+                return Err(error);
+            }
+        };
         let heading = match create_font(
-            scale_font_height(-27, dpi),
+            scale_for_dpi(-27, dpi),
             SEMIBOLD_FONT_WEIGHT,
             "Segoe UI Semibold",
         ) {
@@ -51,43 +50,83 @@ impl FontSet {
                 return Err(error);
             }
         };
-        let monospace =
-            match create_font(scale_font_height(-15, dpi), NORMAL_FONT_WEIGHT, "Consolas") {
-                Ok(font) => font,
-                Err(error) => {
-                    delete_font(body);
-                    delete_font(body_small);
-                    delete_font(heading);
-                    return Err(error);
-                }
-            };
-
-        let section = match create_font(
-            scale_font_height(-18, dpi),
-            SEMIBOLD_FONT_WEIGHT,
-            "Segoe UI Semibold",
-        ) {
+        let monospace = match create_font(scale_for_dpi(-14, dpi), NORMAL_FONT_WEIGHT, "Consolas") {
             Ok(font) => font,
             Err(error) => {
                 delete_font(body);
                 delete_font(body_small);
                 delete_font(heading);
-                delete_font(monospace);
                 return Err(error);
             }
         };
+
         Ok(Self {
             body,
             body_small,
             heading,
             monospace,
-            section,
         })
     }
 }
 
-fn scale_font_height(height: i32, dpi: u32) -> i32 {
-    ((i64::from(height) * i64::from(dpi)) / 96) as i32
+pub fn scale_for_dpi(value: i32, dpi: u32) -> i32 {
+    let rounding = i64::from(value.signum()) * 48;
+    ((i64::from(value) * i64::from(dpi) + rounding) / 96) as i32
+}
+
+pub fn control_rect_for_dpi(rect: ControlRect, dpi: u32) -> ControlRect {
+    ControlRect {
+        x: scale_for_dpi(rect.x, dpi),
+        y: scale_for_dpi(rect.y, dpi),
+        width: scale_for_dpi(rect.width, dpi),
+        height: scale_for_dpi(rect.height, dpi),
+    }
+}
+
+pub fn move_control(control: HWND, rect: ControlRect) -> io::Result<()> {
+    // SAFETY: callers supply a live child control they own and coordinates in physical pixels.
+    if unsafe { MoveWindow(control, rect.x, rect.y, rect.width, rect.height, 1) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn apply_dpi_bounds(window: HWND, bounds: RECT) -> io::Result<()> {
+    // SAFETY: callers supply a live top-level window and its WM_DPICHANGED rectangle.
+    if unsafe {
+        SetWindowPos(
+            window,
+            ptr::null_mut(),
+            bounds.left,
+            bounds.top,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn monitor_work_area(window: HWND) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: GetMonitorInfoW writes into the initialized structure; a null HWND uses the primary monitor.
+    unsafe {
+        let flag = if window.is_null() {
+            MONITOR_DEFAULTTOPRIMARY
+        } else {
+            MONITOR_DEFAULTTONEAREST
+        };
+        let monitor = MonitorFromWindow(window, flag);
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)
+    }
 }
 
 impl Drop for FontSet {
@@ -96,7 +135,6 @@ impl Drop for FontSet {
         delete_font(self.body_small);
         delete_font(self.heading);
         delete_font(self.monospace);
-        delete_font(self.section);
     }
 }
 

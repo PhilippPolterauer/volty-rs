@@ -17,14 +17,16 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Button, Color32, ComboBox, Frame, Layout, Modal, RichText, Stroke,
-    ThemePreference, Ui,
+    self, Align, Button, Color32, ComboBox, Frame, Layout, Modal, RichText, ThemePreference, Ui,
 };
 
 use crate::{app_icon, config::AppTheme};
 
 use super::{
-    design::{animation_seconds, Palette, CONTROL_HEIGHT, GAP, SECTION_PADDING, SECTION_RADIUS},
+    design::{
+        self, animation_seconds, apply_visuals, heading, metadata, Palette, CONTROL_HEIGHT, GAP,
+        SECTION_PADDING, SECTION_RADIUS,
+    },
     live::{LiveDevice, LiveLevel, LiveReading},
     management::{CleanupKind, DashboardBackend},
     model::{DashboardData, DashboardInventoryDevice},
@@ -33,6 +35,11 @@ use platform::{LiveUpdate, Signal, SystemChanges, WindowSignals};
 use worker::{Action, Confirmation, Reply, Snapshot, Worker};
 
 const DEFAULT_WINDOW_SIZE: [u32; 2] = [1240, 960];
+pub(crate) const WINDOW_TITLE: &str = if cfg!(feature = "dashboard") {
+    "Volty Dashboard"
+} else {
+    "Volty"
+};
 
 #[derive(Default)]
 pub(super) struct WindowOptions {
@@ -53,6 +60,9 @@ pub(super) fn open_dashboard_window(
     days: u32,
     launch: WindowOptions,
 ) -> Result<(), Box<dyn Error>> {
+    if !launch.page.is_available() {
+        return Err("This page requires the battery dashboard.".into());
+    }
     let size = launch
         .size
         .unwrap_or(DEFAULT_WINDOW_SIZE)
@@ -60,7 +70,7 @@ pub(super) fn open_dashboard_window(
     let title = if backend.is_preview() {
         "Volty UI Preview — Dashboard (Loading)"
     } else {
-        "Volty Dashboard"
+        WINDOW_TITLE
     };
     let icon = app_icon::dashboard_icon()?;
     let options = eframe::NativeOptions {
@@ -77,17 +87,12 @@ pub(super) fn open_dashboard_window(
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             let animation = animation_seconds();
-            install_heading_font(ctx);
+            design::install_typography(ctx);
             ctx.all_styles_mut(|style| {
                 style.animation_time = animation;
                 style.spacing.item_spacing = egui::vec2(GAP as f32, GAP as f32);
                 style.spacing.interact_size.y = CONTROL_HEIGHT as f32;
                 style.spacing.button_padding = egui::vec2(12.0, 4.0);
-                for text_style in [egui::TextStyle::Body, egui::TextStyle::Button] {
-                    style
-                        .text_styles
-                        .insert(text_style, egui::FontId::proportional(14.0));
-                }
             });
             let contrast = Palette::system_contrast();
             apply_visuals(ctx, contrast);
@@ -107,8 +112,14 @@ pub(super) fn open_dashboard_window(
                 .preview
                 .as_ref()
                 .is_some_and(|preview| preview.cleanup);
-            let backend_is_local = backend.is_local();
-            let (worker, settings_worker) = Worker::start(ctx.clone(), backend)?;
+            let show_live = cfg!(feature = "dashboard") && backend.is_local();
+            let backend = Arc::new(backend);
+            let settings_worker = settings::Worker::start(ctx.clone(), Arc::clone(&backend))?;
+            let worker = if cfg!(feature = "dashboard") {
+                Some(Worker::start(ctx.clone(), backend)?)
+            } else {
+                None
+            };
             let invalid_settings = launch
                 .preview
                 .as_ref()
@@ -128,7 +139,7 @@ pub(super) fn open_dashboard_window(
                 preview_theme,
                 preview_cleanup: cleanup,
                 preview_ready: false,
-                show_live: backend_is_local,
+                show_live,
                 days,
                 snapshot: None,
                 selected: None,
@@ -151,7 +162,9 @@ pub(super) fn open_dashboard_window(
                 older_days: 7,
                 inactive_days: 7,
             };
-            dashboard.refresh();
+            if dashboard.worker.is_some() {
+                dashboard.refresh();
+            }
             if launch.page == Page::Settings {
                 dashboard.settings.open();
             }
@@ -169,13 +182,19 @@ pub(crate) enum Page {
     About,
 }
 
+impl Page {
+    pub(super) fn is_available(self) -> bool {
+        cfg!(feature = "dashboard") || matches!(self, Self::Settings | Self::About)
+    }
+}
+
 struct Dashboard {
     analytics: analytics::HistoryView,
     manage_view: manage::ManageView,
     management_refresh: bool,
     pending_preference: Option<(String, bool, bool)>,
     preference_status: Option<(String, Result<String, String>)>,
-    worker: Worker,
+    worker: Option<Worker>,
     signals: Option<WindowSignals>,
     system: Option<Arc<SystemChanges>>,
     contrast: Option<Palette>,
@@ -210,6 +229,9 @@ struct Dashboard {
 
 impl Dashboard {
     fn request(&mut self, action: Action) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
         if self.busy {
             return;
         }
@@ -220,7 +242,7 @@ impl Dashboard {
         };
         if let Some(preference) = preference {
             self.preference_status = None;
-            match self.worker.send(action) {
+            match worker.send(action) {
                 Ok(()) => {
                     self.busy = true;
                     self.pending_preference = Some(preference);
@@ -242,20 +264,30 @@ impl Dashboard {
     }
 
     fn send(&mut self, action: Action) {
-        match self.worker.send(action) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        match worker.send(action) {
             Ok(()) => self.busy = true,
             Err(error) => self.status = Some(Err(error.to_string())),
         }
     }
 
     fn refresh(&mut self) {
+        let Some(worker) = &self.worker else {
+            self.refresh_pending = false;
+            if self.page == Page::Settings {
+                self.settings.open();
+            }
+            return;
+        };
         self.refresh_pending = true;
         if self.loading {
             return;
         }
         self.refresh_pending = false;
         self.discard_load = false;
-        match self.worker.load(self.days, self.artifacts_pending) {
+        match worker.load(self.days, self.artifacts_pending) {
             Ok(()) => {
                 self.loading = true;
                 self.artifacts_pending = false;
@@ -351,7 +383,7 @@ impl Dashboard {
             |ui| {
                 let brand = ui.horizontal(|ui| {
                     assets::Icon::Brand.show(ui, 25.0, Color32::WHITE);
-                    ui.label(analytics::heading(ui, "Volty", 21.0));
+                    ui.label(heading("Volty", 21.0));
                 });
                 chrome::drag(brand.response.interact(chrome::DRAG_SENSE));
                 if !compact {
@@ -366,7 +398,9 @@ impl Dashboard {
                         (Page::Settings, "Settings"),
                         (Page::About, "About"),
                     ] {
-                        if chrome::tab(ui, label, selected_page == page, compact).clicked() {
+                        if page.is_available()
+                            && chrome::tab(ui, label, selected_page == page, compact).clicked()
+                        {
                             self.navigate(page);
                         }
                     }
@@ -383,15 +417,11 @@ impl Dashboard {
                             && self.live.is_some()
                             && ui.available_width() >= 160.0
                         {
-                            ui.label(
-                                RichText::new(if self.preview_theme.is_some() {
-                                    "Monitoring · Demo"
-                                } else {
-                                    "Monitoring"
-                                })
-                                .weak()
-                                .size(11.0),
-                            );
+                            ui.label(metadata(if self.preview_theme.is_some() {
+                                "Monitoring · Demo"
+                            } else {
+                                "Monitoring"
+                            }));
                         }
                     }
                     let (_, drag) = ui.allocate_exact_size(
@@ -514,6 +544,8 @@ impl eframe::App for Dashboard {
                         .map(|item| item.identity.clone());
                 }
                 self.live = live;
+            } else if self.worker.is_none() {
+                self.refresh_pending = true;
             }
         }
         if let Some(system) = &self.system {
@@ -561,7 +593,7 @@ impl eframe::App for Dashboard {
                 }
             }
         }
-        if let Some(reply) = self.worker.poll() {
+        if let Some(reply) = self.worker.as_ref().and_then(Worker::poll) {
             self.busy = false;
             match reply {
                 Ok(Reply::Confirm(confirmation)) => {
@@ -599,7 +631,7 @@ impl eframe::App for Dashboard {
                 }
             }
         }
-        if let Some((days, result)) = self.worker.snapshot() {
+        if let Some((days, result)) = self.worker.as_ref().and_then(Worker::snapshot) {
             self.loading = false;
             match result {
                 Ok(mut snapshot) => {
@@ -631,14 +663,15 @@ impl eframe::App for Dashboard {
                 Err(_) => {}
             }
         }
-        let close_after_export = if let Some(result) = self.worker.exported() {
-            self.exporting = false;
-            let close = std::mem::take(&mut self.close_after_export) && result.is_ok();
-            self.export_status = Some(result);
-            close
-        } else {
-            false
-        };
+        let close_after_export =
+            if let Some(result) = self.worker.as_ref().and_then(Worker::exported) {
+                self.exporting = false;
+                let close = std::mem::take(&mut self.close_after_export) && result.is_ok();
+                self.export_status = Some(result);
+                close
+            } else {
+                false
+            };
         if !self.busy && !self.management_refresh && self.confirmation.is_none() {
             if let Some(focus) = self
                 .action_focus
@@ -721,7 +754,7 @@ impl eframe::App for Dashboard {
         }
         if self.preview_theme.is_some()
             && !self.preview_ready
-            && self.snapshot.is_some()
+            && (self.worker.is_none() || self.snapshot.is_some())
             && !self.busy
             && (self.page != Page::Settings || self.settings.ready())
         {
@@ -736,34 +769,6 @@ impl eframe::App for Dashboard {
             ));
         }
     }
-}
-
-fn install_heading_font(ctx: &egui::Context) {
-    let Some(windows) = std::env::var_os("WINDIR") else {
-        return;
-    };
-    let path = std::path::PathBuf::from(windows)
-        .join("Fonts")
-        .join("seguisb.ttf");
-    let Ok(data) = std::fs::read(path) else {
-        return;
-    };
-    let mut fonts = egui::FontDefinitions::default();
-    let family = egui::FontFamily::Name("Volty headings".into());
-    let name = "Segoe UI Semibold".to_owned();
-    fonts
-        .font_data
-        .insert(name.clone(), Arc::new(egui::FontData::from_owned(data)));
-    let mut fallback = fonts.families[&egui::FontFamily::Proportional].clone();
-    fallback.insert(0, name);
-    fonts.families.insert(family.clone(), fallback);
-    ctx.set_fonts(fonts);
-    ctx.all_styles_mut(|style| {
-        style.text_styles.insert(
-            egui::TextStyle::Heading,
-            egui::FontId::new(18.0, family.clone()),
-        );
-    });
 }
 
 fn apply_theme(ctx: &egui::Context, theme: AppTheme) {
@@ -835,68 +840,6 @@ fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
             content(ui)
         })
         .inner
-}
-
-fn apply_visuals(ctx: &egui::Context, contrast: Option<Palette>) {
-    let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
-    for theme in [egui::Theme::Light, egui::Theme::Dark] {
-        let dark = theme == egui::Theme::Dark;
-        let palette = contrast.unwrap_or_else(|| {
-            let mut palette = Palette::standard(dark);
-            if dark {
-                palette.canvas = [20, 26, 35];
-                palette.surface = [29, 37, 48];
-                palette.raised = [37, 47, 60];
-                palette.hover = [48, 61, 75];
-                palette.border = [56, 68, 82];
-                palette.text = [242, 245, 248];
-                palette.secondary = [184, 195, 207];
-                palette.accent = [57, 201, 237];
-            }
-            palette
-        });
-        let mut visual = if dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        visual.override_text_color = Some(color(palette.text));
-        visual.panel_fill = color(palette.canvas);
-        visual.window_fill = color(palette.surface);
-        visual.extreme_bg_color = color(palette.canvas);
-        visual.window_stroke = Stroke::new(1.0, color(palette.border));
-        visual.error_fg_color = color(palette.destructive);
-        visual.weak_text_color = Some(color(palette.secondary));
-        visual.hyperlink_color = color(palette.accent);
-        visual.selection.bg_fill = if contrast.is_some() {
-            color(palette.accent)
-        } else {
-            color(palette.accent).linear_multiply(0.24)
-        };
-        visual.selection.stroke.color = color(if contrast.is_some() {
-            palette.on_accent
-        } else {
-            palette.text
-        });
-        visual.widgets.noninteractive.fg_stroke.color = color(palette.secondary);
-        visual.widgets.inactive.bg_fill = color(palette.raised);
-        visual.widgets.noninteractive.bg_stroke.color = color(palette.border);
-        visual.widgets.inactive.weak_bg_fill = color(palette.raised);
-        for widget in [
-            &mut visual.widgets.inactive,
-            &mut visual.widgets.hovered,
-            &mut visual.widgets.active,
-        ] {
-            widget.fg_stroke.color = color(palette.text);
-            widget.bg_stroke = Stroke::new(1.0, color(palette.border));
-            widget.corner_radius = egui::CornerRadius::same(5);
-        }
-        visual.widgets.hovered.bg_fill = color(palette.hover);
-        visual.widgets.hovered.weak_bg_fill = color(palette.hover);
-        visual.widgets.active.bg_stroke.color = color(palette.accent);
-        visual.collapsing_header_frame = true;
-        ctx.set_visuals_of(theme, visual);
-    }
 }
 
 fn percent(value: Option<u8>) -> String {
