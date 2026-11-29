@@ -334,7 +334,8 @@ impl Dashboard {
                 if !compact {
                     ui.add_space(8.0);
                 }
-                ui.horizontal(|ui| {
+                let selected_page = self.page;
+                ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (page, label) in [
                         (Page::History, "Battery history"),
@@ -342,7 +343,7 @@ impl Dashboard {
                         (Page::Settings, "Settings"),
                         (Page::About, "About"),
                     ] {
-                        if chrome::tab(ui, label, self.page == page, compact).clicked() {
+                        if chrome::tab(ui, label, selected_page == page, compact).clicked() {
                             self.navigate(page);
                         }
                     }
