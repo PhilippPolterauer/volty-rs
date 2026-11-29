@@ -11,7 +11,7 @@ mod window;
 
 #[cfg(feature = "ui-preview")]
 pub(crate) use preview::run as run_preview;
-pub(crate) use window::{notify_appearance, notify_dashboard};
+pub(crate) use window::{notify_appearance, notify_dashboard, Page};
 
 use std::{
     error::Error,
@@ -30,13 +30,14 @@ const EMPTY_MESSAGE: &str = "No battery history recorded yet.";
 
 #[cfg(windows)]
 const DASHBOARD_USAGE: &str =
-    "Usage: volty dashboard [--window | --settings] [--days N] [--database PATH] [--output PATH] [--no-open]
+    "Usage: volty dashboard [--window | --settings | --about] [--days N] [--database PATH] [--output PATH] [--no-open]
 
 Generates a self-contained local battery-history dashboard. Nothing is uploaded.
 
 Options:
   --window         Show the native battery dashboard
   --settings       Open native Windows settings
+  --about          Open About Volty
   --days N          Number of days to include (default 7)
   --database PATH   Read a specific SQLite database instead of the default
   --output PATH     Write the HTML file to PATH (default %TEMP%\\volty-dashboard.html)
@@ -48,8 +49,7 @@ struct DashboardOptions {
     database: Option<PathBuf>,
     output: Option<PathBuf>,
     no_open: bool,
-    window: bool,
-    settings: bool,
+    page: Option<Page>,
     help: bool,
 }
 
@@ -60,8 +60,7 @@ impl Default for DashboardOptions {
             database: None,
             output: None,
             no_open: false,
-            window: false,
-            settings: false,
+            page: None,
             help: false,
         }
     }
@@ -79,19 +78,19 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
         None => HistoryStore::local_path(),
     };
 
-    if options.window || options.settings {
+    if let Some(page) = options.page {
         let open_window = || {
             window::open_dashboard_window(
                 DashboardBackend::new(resolve_database()?, local),
                 options.days,
                 window::WindowOptions {
-                    settings: options.settings,
+                    page,
                     ..Default::default()
                 },
             )
         };
         return if local {
-            crate::run_local_dashboard(options.settings, open_window)
+            crate::run_local_dashboard(page, open_window)
         } else {
             open_window()
         };
@@ -148,8 +147,11 @@ fn parse_args(args: &[String]) -> Result<DashboardOptions, Box<dyn Error>> {
         match argument.as_str() {
             "-h" | "--help" | "help" => options.help = true,
             "--no-open" => options.no_open = true,
-            "--window" => options.window = true,
-            "--settings" => options.settings = true,
+            "--window" => {
+                options.page.get_or_insert(Page::History);
+            }
+            "--settings" => options.page = Some(Page::Settings),
+            "--about" => options.page = Some(Page::About),
             "--days" => {
                 index += 1;
                 let value = args
@@ -217,7 +219,7 @@ mod tests {
         let options =
             parse_args(&["--window".to_owned(), "--days".to_owned(), "14".to_owned()]).unwrap();
 
-        assert!(options.window);
+        assert_eq!(options.page, Some(Page::History));
         assert_eq!(options.days, 14);
     }
 
@@ -225,7 +227,12 @@ mod tests {
     fn settings_option_selects_the_settings_page() {
         let options = parse_args(&["--settings".to_owned()]).unwrap();
 
-        assert!(options.settings);
-        assert!(!options.window);
+        assert_eq!(options.page, Some(Page::Settings));
+    }
+
+    #[test]
+    fn about_option_selects_the_about_page() {
+        let options = parse_args(&["--about".to_owned()]).unwrap();
+        assert_eq!(options.page, Some(Page::About));
     }
 }

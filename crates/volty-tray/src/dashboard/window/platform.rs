@@ -78,12 +78,17 @@ unsafe extern "system" fn system_message(
     use windows_sys::Win32::UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass},
         WindowsAndMessaging::{
-            PBT_APMRESUMEAUTOMATIC, WM_NCDESTROY, WM_POWERBROADCAST, WM_SETTINGCHANGE,
-            WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+            PBT_APMRESUMEAUTOMATIC, WM_NCDESTROY, WM_NCHITTEST, WM_POWERBROADCAST,
+            WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
         },
     };
     let state = ptr::with_exposed_provenance_mut::<(Context, Arc<SystemChanges>)>(data);
     match message {
+        WM_NCHITTEST => {
+            if let Some(edge) = resize_hit(window, lparam) {
+                return edge;
+            }
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_POWERBROADCAST => {
             // SAFETY: the subclass owns this state until WM_NCDESTROY on this thread.
             let (ctx, changes) = unsafe { &*state };
@@ -106,6 +111,53 @@ unsafe extern "system" fn system_message(
     }
     // SAFETY: this forwards the unmodified message through the native subclass chain.
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
+}
+
+fn resize_hit(window: HWND, point: isize) -> Option<isize> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::{
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            WindowsAndMessaging::{
+                GetWindowRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
+                HTTOP, HTTOPLEFT, HTTOPRIGHT, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
+            },
+        },
+    };
+    let mut bounds = RECT::default();
+    // SAFETY: the subclass receives a live HWND and bounds is writable. Both
+    // the message coordinates and GetWindowRect use this window's screen pixels.
+    let (horizontal, vertical) = unsafe {
+        if IsZoomed(window) != 0 || GetWindowRect(window, &mut bounds) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(window);
+        let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        (
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding,
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding,
+        )
+    };
+    let x = i32::from(point as i16);
+    let y = i32::from((point >> 16) as i16);
+    if !(bounds.left..bounds.right).contains(&x) || !(bounds.top..bounds.bottom).contains(&y) {
+        return None;
+    }
+    let left = x < bounds.left + horizontal;
+    let right = x >= bounds.right - horizontal;
+    let top = y < bounds.top + vertical;
+    let bottom = y >= bounds.bottom - vertical;
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (_, _, true, _) => HTTOP,
+        (_, _, _, true) => HTBOTTOM,
+        (true, _, _, _) => HTLEFT,
+        (_, true, _, _) => HTRIGHT,
+        _ => return None,
+    } as isize)
 }
 
 pub(super) fn update_title_bar(
@@ -146,7 +198,7 @@ fn signal_event(name: &str) {
 
 pub(super) enum Signal {
     Activate,
-    Settings,
+    Navigate(super::Page),
     Shutdown,
     Appearance(AppTheme),
 }
@@ -200,6 +252,7 @@ impl WindowSignals {
         let activation = Event::open(crate::DASHBOARD_ACTIVATION_EVENT)?;
         let shutdown = Event::open(crate::DASHBOARD_SHUTDOWN_EVENT)?;
         let settings = Event::open(crate::DASHBOARD_SETTINGS_ACTIVATION_EVENT)?;
+        let about = Event::open(crate::DASHBOARD_ABOUT_ACTIVATION_EVENT)?;
         let named_event = |name| {
             let name = to_wide(name);
             // SAFETY: name is terminated and the remaining arguments select an auto-reset event.
@@ -242,6 +295,7 @@ impl WindowSignals {
                     live_event.handle(),
                     appearance_event.handle(),
                     settings.handle(),
+                    about.handle(),
                 ];
                 loop {
                     // SAFETY: all event handles stay valid for the lifetime of this thread.
@@ -269,8 +323,13 @@ impl WindowSignals {
                         }
                         result if result == WAIT_OBJECT_0 + 4 => update_live(),
                         result if result == WAIT_OBJECT_0 + 5 => update_appearance(),
-                        result if result == WAIT_OBJECT_0 + 6 => {
-                            if send.send(Signal::Settings).is_err() {
+                        result if result == WAIT_OBJECT_0 + 6 || result == WAIT_OBJECT_0 + 7 => {
+                            let page = if result == WAIT_OBJECT_0 + 6 {
+                                super::Page::Settings
+                            } else {
+                                super::Page::About
+                            };
+                            if send.send(Signal::Navigate(page)).is_err() {
                                 break;
                             }
                             ctx.request_repaint();

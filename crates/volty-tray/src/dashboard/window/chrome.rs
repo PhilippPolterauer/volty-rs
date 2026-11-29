@@ -1,0 +1,109 @@
+use eframe::egui::{
+    pos2, vec2, PointerButton, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    ViewportCommand, WidgetInfo,
+};
+
+pub(super) const DRAG_SENSE: Sense = Sense::CLICK.union(Sense::DRAG);
+
+pub(super) fn drag(response: Response) {
+    if response.double_clicked_by(PointerButton::Primary) {
+        let maximized = response
+            .ctx
+            .input(|input| input.viewport().maximized.unwrap_or(false));
+        response
+            .ctx
+            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(PointerButton::Primary) {
+        response.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+pub(super) fn controls(ui: &mut Ui) {
+    let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (icon, label, command) in [
+            (Icon::Close, "Close window", ViewportCommand::Close),
+            if maximized {
+                (
+                    Icon::Restore,
+                    "Restore window",
+                    ViewportCommand::Maximized(false),
+                )
+            } else {
+                (
+                    Icon::Maximize,
+                    "Maximize window",
+                    ViewportCommand::Maximized(true),
+                )
+            },
+            (
+                Icon::Minimize,
+                "Minimize window",
+                ViewportCommand::Minimized(true),
+            ),
+        ] {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(34.0, super::CONTROL_HEIGHT as f32), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+            let visual = ui.style().interact(&response);
+            let color = if matches!(icon, Icon::Close) && response.hovered() {
+                ui.visuals().error_fg_color
+            } else {
+                visual.fg_stroke.color
+            };
+            let painter = ui.painter();
+            if response.hovered() || response.is_pointer_button_down_on() {
+                painter.rect_filled(rect, visual.corner_radius, visual.bg_fill);
+            }
+            if response.has_focus() {
+                painter.rect_stroke(
+                    rect,
+                    visual.corner_radius,
+                    Stroke::new(1.0, super::accent(ui)),
+                    StrokeKind::Inside,
+                );
+            }
+            let mark = Rect::from_center_size(rect.center(), vec2(10.0, 10.0));
+            let stroke = Stroke::new(1.0, color);
+            match icon {
+                Icon::Close => {
+                    painter.line_segment([mark.left_top(), mark.right_bottom()], stroke);
+                    painter.line_segment([mark.right_top(), mark.left_bottom()], stroke);
+                }
+                Icon::Minimize => {
+                    painter.hline(mark.x_range(), mark.center().y, stroke);
+                }
+                Icon::Maximize => {
+                    painter.rect_stroke(mark, 0, stroke, StrokeKind::Middle);
+                }
+                Icon::Restore => {
+                    let front =
+                        Rect::from_min_max(mark.min + vec2(0.0, 2.0), mark.max - vec2(2.0, 0.0));
+                    painter.rect_stroke(front, 0, stroke, StrokeKind::Middle);
+                    painter.line(
+                        vec![
+                            pos2(front.left() + 2.0, front.top()),
+                            pos2(front.left() + 2.0, mark.top()),
+                            mark.right_top(),
+                            pos2(mark.right(), front.bottom() - 2.0),
+                            pos2(front.right(), front.bottom() - 2.0),
+                        ],
+                        stroke,
+                    );
+                }
+            }
+            if response.clicked() {
+                ui.ctx().send_viewport_cmd(command);
+            }
+            response.on_hover_text(label);
+        }
+    });
+}
+
+enum Icon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}

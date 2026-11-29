@@ -213,7 +213,6 @@ pub enum TrayAction {
     #[cfg(feature = "self-update")]
     UpdateInstallResult(Result<(), String>),
     About,
-    AboutWindowResult(Result<(), String>),
     Quit,
 }
 

@@ -41,7 +41,6 @@ use volty_battery::{
 #[cfg(feature = "self-update")]
 use crate::tray::UpdateCheckOrigin;
 use crate::{
-    about::show_about_window,
     capture,
     config::{config_path, AppConfig, LogLevel},
     dashboard::live::{LiveDevice, LiveLevel, LivePublisher, LiveReading},
@@ -95,7 +94,6 @@ struct App {
     session: DeviceSession,
     live_publisher: Option<LivePublisher>,
     dashboard_shutdown_event: crate::DashboardShutdownEvent,
-    about_window_open: bool,
     config_reload_due: Option<Instant>,
     discovery_due: Option<Instant>,
     preferences_changed: Option<wake::PreferencesChanged>,
@@ -293,7 +291,6 @@ impl App {
                 })
                 .ok(),
             dashboard_shutdown_event,
-            about_window_open: false,
             config_reload_due: None,
             discovery_due: None,
             preferences_changed,
@@ -470,8 +467,8 @@ impl App {
 
     fn handle_tray_action(&mut self, action: TrayAction) -> Result<bool, Box<dyn Error>> {
         match action {
-            TrayAction::OpenDashboard => self.launch_dashboard(false)?,
-            TrayAction::OpenSettings => self.launch_dashboard(true)?,
+            TrayAction::OpenDashboard => self.launch_dashboard("--window")?,
+            TrayAction::OpenSettings => self.launch_dashboard("--settings")?,
             TrayAction::DashboardResult(Ok(())) => {}
             TrayAction::DashboardResult(Err(error)) => {
                 self.report_error("Dashboard error", &error)?;
@@ -515,37 +512,7 @@ impl App {
                         | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
                 );
             }
-            TrayAction::About => {
-                if !self.about_window_open {
-                    self.about_window_open = true;
-                    let action_sender = self.tray.action_sender();
-                    if let Err(error) =
-                        thread::Builder::new()
-                            .name("volty-about".to_owned())
-                            .spawn(move || {
-                                let result = show_about_window().map_err(|error| error.to_string());
-                                if action_sender
-                                    .send(TrayAction::AboutWindowResult(result))
-                                    .is_ok()
-                                {
-                                    wake::signal();
-                                }
-                            })
-                    {
-                        self.about_window_open = false;
-                        self.report_error(
-                            "About window error",
-                            &format!("could not start the About window thread: {error}"),
-                        )?;
-                    }
-                }
-            }
-            TrayAction::AboutWindowResult(result) => {
-                self.about_window_open = false;
-                if let Err(error) = result {
-                    self.report_error("About window error", &error)?;
-                }
-            }
+            TrayAction::About => self.launch_dashboard("--about")?,
             TrayAction::ResetVolty => self.reset_volty()?,
             TrayAction::Quit => {
                 self.record_event(LogLevel::Info, "Volty shutting down")?;
@@ -556,21 +523,16 @@ impl App {
         Ok(true)
     }
 
-    fn launch_dashboard(&mut self, settings_page: bool) -> Result<(), Box<dyn Error>> {
+    fn launch_dashboard(&mut self, page_flag: &'static str) -> Result<(), Box<dyn Error>> {
         let action_sender = self.tray.action_sender();
         if let Err(error) = thread::Builder::new()
             .name("volty-dashboard".to_owned())
             .spawn(move || {
                 use std::os::windows::process::CommandExt;
 
-                let args = if settings_page {
-                    vec!["dashboard", "--settings", "--days", "7"]
-                } else {
-                    vec!["dashboard", "--window", "--days", "7"]
-                };
                 let result = (|| {
                     std::process::Command::new(std::env::current_exe()?)
-                        .args(args)
+                        .args(["dashboard", page_flag, "--days", "7"])
                         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
                         .spawn()
                         .map(|_| ())

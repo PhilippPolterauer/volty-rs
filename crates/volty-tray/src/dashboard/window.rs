@@ -1,6 +1,8 @@
+mod about;
 mod analytics;
 mod assets;
 mod chart;
+mod chrome;
 mod manage;
 mod platform;
 mod settings;
@@ -33,13 +35,12 @@ use worker::{Action, Confirmation, Reply, Snapshot, Worker};
 pub(super) struct WindowOptions {
     pub(super) size: Option<[u32; 2]>,
     pub(super) preview: Option<PreviewOptions>,
-    pub(super) settings: bool,
+    pub(super) page: Page,
 }
 
 pub(super) struct PreviewOptions {
     pub(super) theme: AppTheme,
     pub(super) live: Vec<LiveDevice>,
-    pub(super) manage: bool,
     pub(super) cleanup: bool,
     pub(super) invalid_settings: bool,
 }
@@ -59,6 +60,7 @@ pub(super) fn open_dashboard_window(
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(size)
+            .with_decorations(false)
             .with_min_inner_size([660.0, 460.0])
             .with_icon(icon.clone()),
         ..Default::default()
@@ -94,10 +96,7 @@ pub(super) fn open_dashboard_window(
             if let Some(theme) = preview_theme {
                 apply_theme(ctx, theme);
             }
-            let manage = launch
-                .preview
-                .as_ref()
-                .is_some_and(|preview| preview.manage);
+            let manage = launch.page == Page::Manage;
             let cleanup = launch
                 .preview
                 .as_ref()
@@ -141,18 +140,12 @@ pub(super) fn open_dashboard_window(
                 confirmation: None,
                 confirmation_focus: None,
                 action_focus: None,
-                page: if launch.settings {
-                    Page::Settings
-                } else if manage {
-                    Page::Manage
-                } else {
-                    Page::History
-                },
+                page: launch.page,
                 older_days: 7,
                 inactive_days: 7,
             };
             dashboard.refresh();
-            if launch.settings {
+            if launch.page == Page::Settings {
                 dashboard.settings.open();
             }
             Ok(Box::new(dashboard))
@@ -160,11 +153,13 @@ pub(super) fn open_dashboard_window(
     )?)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Page {
+    #[default]
     History,
     Manage,
     Settings,
+    About,
 }
 
 struct Dashboard {
@@ -321,26 +316,34 @@ impl Dashboard {
 
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            assets::Icon::Brand.show(ui, 25.0, Color32::WHITE);
-            ui.label(analytics::heading(ui, "Volty", 21.0));
+            let brand = ui.horizontal(|ui| {
+                assets::Icon::Brand.show(ui, 25.0, Color32::WHITE);
+                ui.label(analytics::heading(ui, "Volty", 21.0));
+            });
+            chrome::drag(brand.response.interact(chrome::DRAG_SENSE));
             ui.add_space(12.0);
             for (page, label) in [
                 (Page::History, "Battery history"),
                 (Page::Manage, "Manage data"),
                 (Page::Settings, "Settings"),
+                (Page::About, "About"),
             ] {
                 if ui.add(analytics::tab(self.page == page, label)).clicked() {
                     self.navigate(page);
                 }
             }
-            if self.page != Page::Settings {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                chrome::controls(ui);
+                if matches!(self.page, Page::History | Page::Manage) {
                     if ui.button("Refresh").clicked() {
                         self.status = None;
                         self.artifacts_pending |= self.page == Page::Manage;
                         self.refresh();
                     }
-                    if self.page == Page::History && self.live.is_some() {
+                    if self.page == Page::History
+                        && self.live.is_some()
+                        && ui.available_width() >= 160.0
+                    {
                         ui.label(
                             RichText::new(if self.preview_theme.is_some() {
                                 "Monitoring · Demo"
@@ -351,10 +354,18 @@ impl Dashboard {
                             .size(11.0),
                         );
                     }
-                });
-            }
+                }
+                let (_, drag) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), CONTROL_HEIGHT as f32),
+                    chrome::DRAG_SENSE,
+                );
+                chrome::drag(drag);
+            });
         });
 
+        if self.page == Page::About {
+            return;
+        }
         if self.page == Page::Manage && (self.busy || self.management_refresh) {
             ui.label("Updating data…");
         }
@@ -489,9 +500,9 @@ impl eframe::App for Dashboard {
             .and_then(|signals| signals.receive.try_recv().ok())
         {
             match signal {
-                Signal::Activate | Signal::Settings => {
-                    if matches!(signal, Signal::Settings) {
-                        self.navigate(Page::Settings);
+                Signal::Activate | Signal::Navigate(_) => {
+                    if let Signal::Navigate(page) = signal {
+                        self.navigate(page);
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -651,6 +662,7 @@ impl eframe::App for Dashboard {
                         .map(|snapshot| snapshot.data.inventory.as_slice()),
                 ),
                 Page::Manage => self.manage(ui),
+                Page::About => about::show(ui),
             }
         });
         self.confirm(ui.ctx());
@@ -665,10 +677,10 @@ impl eframe::App for Dashboard {
         {
             self.preview_ready = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(
-                if self.page == Page::Settings {
-                    "Volty UI Preview — Settings"
-                } else {
-                    "Volty UI Preview — Dashboard"
+                match self.page {
+                    Page::Settings => "Volty UI Preview — Settings",
+                    Page::About => "Volty UI Preview — About",
+                    _ => "Volty UI Preview — Dashboard",
                 }
                 .to_owned(),
             ));

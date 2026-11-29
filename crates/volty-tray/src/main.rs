@@ -1,8 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod about;
-#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod app_icon;
@@ -264,19 +262,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(windows)]
 fn run_local_dashboard(
-    settings: bool,
+    page: dashboard::Page,
     open_window: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown_event = DashboardShutdownEvent::create()?;
     let activation_event = DashboardActivationEvent::create(DASHBOARD_ACTIVATION_EVENT)?;
     let settings_event = DashboardActivationEvent::create(DASHBOARD_SETTINGS_ACTIVATION_EVENT)?;
+    let about_event = DashboardActivationEvent::create(DASHBOARD_ABOUT_ACTIVATION_EVENT)?;
     let single_instance = SingleInstance::acquire_named(DASHBOARD_INSTANCE_MUTEX)?;
     if !single_instance.is_first() {
-        if settings {
-            settings_event.signal()?;
-        } else {
-            activation_event.signal()?;
-        }
+        let event = match page {
+            dashboard::Page::Settings => &settings_event,
+            dashboard::Page::About => &about_event,
+            _ => &activation_event,
+        };
+        event.signal()?;
         return Ok(());
     }
     shutdown_event.reset()?;
@@ -294,6 +294,9 @@ const DASHBOARD_SHUTDOWN_EVENT: &str = "Local\\VoltyDashboardShutdown";
 
 #[cfg(windows)]
 const DASHBOARD_SETTINGS_ACTIVATION_EVENT: &str = "Local\\VoltySettingsActivate";
+
+#[cfg(windows)]
+const DASHBOARD_ABOUT_ACTIVATION_EVENT: &str = "Local\\VoltyAboutActivate";
 
 #[cfg(windows)]
 pub(crate) struct DashboardShutdownEvent(windows_sys::Win32::Foundation::HANDLE);

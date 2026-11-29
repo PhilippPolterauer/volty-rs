@@ -39,6 +39,8 @@ normal tray path.
 
 ## Native UI preview
 
+Use `./scripts/ui-preview.ps1 About -Narrow -Theme Light` to preview About Volty in the shared dashboard. The tray’s **About Volty** action and `volty dashboard --about` both open the About tab in the dashboard window.
+
 Use PowerShell 7 from the workspace root. The script builds incrementally with
 the `ui-preview` Cargo profile, then opens the requested page in the native
 Volty window with a disposable fixture. The first build prepares the preview

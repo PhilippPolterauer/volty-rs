@@ -19,7 +19,8 @@ use super::{
     window,
 };
 
-const USAGE: &str = "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings]
+const USAGE: &str =
+    "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about]
                        [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,7 @@ enum View {
     Cleanup,
     Settings,
     InvalidSettings,
+    About,
 }
 
 struct Options {
@@ -48,6 +50,7 @@ impl Options {
                 "cleanup" => View::Cleanup,
                 "settings" => View::Settings,
                 "invalid-settings" => View::InvalidSettings,
+                "about" => View::About,
                 value => return Err(invalid(format!("Unknown preview view {value:?}"))),
             }
         } else {
@@ -109,11 +112,15 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         super::DEFAULT_DAYS,
         window::WindowOptions {
             size: options.size,
-            settings: matches!(options.view, View::Settings | View::InvalidSettings),
+            page: match options.view {
+                View::History => window::Page::History,
+                View::Manage | View::Cleanup => window::Page::Manage,
+                View::Settings | View::InvalidSettings => window::Page::Settings,
+                View::About => window::Page::About,
+            },
             preview: Some(window::PreviewOptions {
                 theme: options.theme,
                 live,
-                manage: matches!(options.view, View::Manage | View::Cleanup),
                 cleanup: options.view == View::Cleanup,
                 invalid_settings: options.view == View::InvalidSettings,
             }),
