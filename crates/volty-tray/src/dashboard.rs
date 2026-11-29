@@ -11,7 +11,7 @@ mod window;
 
 #[cfg(feature = "ui-preview")]
 pub(crate) use preview::run as run_preview;
-pub(crate) use window::{notify_appearance, notify_dashboard, Page};
+pub(crate) use window::{notify_appearance, notify_dashboard, Page, WINDOW_TITLE};
 
 use std::{
     error::Error,
@@ -67,36 +67,19 @@ impl Default for DashboardOptions {
 }
 
 pub fn run_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if !cfg!(feature = "dashboard") {
+        return Err("The tray-only build provides the settings and about commands.".into());
+    }
     let options = parse_args(args)?;
     if options.help {
         println!("{DASHBOARD_USAGE}");
         return Ok(());
     }
-    let local = options.database.is_none();
-    let resolve_database = || match options.database {
-        Some(path) => Ok(path),
-        None => HistoryStore::local_path(),
-    };
-
     if let Some(page) = options.page {
-        let open_window = || {
-            window::open_dashboard_window(
-                DashboardBackend::new(resolve_database()?, local),
-                options.days,
-                window::WindowOptions {
-                    page,
-                    ..Default::default()
-                },
-            )
-        };
-        return if local {
-            crate::run_local_dashboard(page, open_window)
-        } else {
-            open_window()
-        };
+        return open_window(page, options.days, options.database);
     }
 
-    let database = resolve_database()?;
+    let database = options.database.map_or_else(HistoryStore::local_path, Ok)?;
     let output = options
         .output
         .unwrap_or_else(|| std::env::temp_dir().join("volty-dashboard.html"));
@@ -121,6 +104,30 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
         open_dashboard(&output)?;
     }
     Ok(())
+}
+
+pub(crate) fn open_local_window(page: Page) -> Result<(), Box<dyn Error>> {
+    open_window(page, DEFAULT_DAYS, None)
+}
+
+fn open_window(page: Page, days: u32, database: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let local = database.is_none();
+    let launch = || {
+        let path = database.map_or_else(HistoryStore::local_path, Ok)?;
+        window::open_dashboard_window(
+            DashboardBackend::new(path, local),
+            days,
+            window::WindowOptions {
+                page,
+                ..Default::default()
+            },
+        )
+    };
+    if local {
+        crate::run_local_dashboard(page, launch)
+    } else {
+        launch()
+    }
 }
 
 fn open_dashboard(path: &Path) -> Result<(), Box<dyn Error>> {

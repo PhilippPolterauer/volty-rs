@@ -33,6 +33,11 @@ use platform::{LiveUpdate, Signal, SystemChanges, WindowSignals};
 use worker::{Action, Confirmation, Reply, Snapshot, Worker};
 
 const DEFAULT_WINDOW_SIZE: [u32; 2] = [1240, 960];
+pub(crate) const WINDOW_TITLE: &str = if cfg!(feature = "dashboard") {
+    "Volty Dashboard"
+} else {
+    "Volty"
+};
 
 #[derive(Default)]
 pub(super) struct WindowOptions {
@@ -53,6 +58,9 @@ pub(super) fn open_dashboard_window(
     days: u32,
     launch: WindowOptions,
 ) -> Result<(), Box<dyn Error>> {
+    if !launch.page.is_available() {
+        return Err("This page requires the battery dashboard.".into());
+    }
     let size = launch
         .size
         .unwrap_or(DEFAULT_WINDOW_SIZE)
@@ -60,7 +68,7 @@ pub(super) fn open_dashboard_window(
     let title = if backend.is_preview() {
         "Volty UI Preview — Dashboard (Loading)"
     } else {
-        "Volty Dashboard"
+        WINDOW_TITLE
     };
     let icon = app_icon::dashboard_icon()?;
     let options = eframe::NativeOptions {
@@ -107,8 +115,14 @@ pub(super) fn open_dashboard_window(
                 .preview
                 .as_ref()
                 .is_some_and(|preview| preview.cleanup);
-            let backend_is_local = backend.is_local();
-            let (worker, settings_worker) = Worker::start(ctx.clone(), backend)?;
+            let show_live = cfg!(feature = "dashboard") && backend.is_local();
+            let backend = Arc::new(backend);
+            let settings_worker = settings::Worker::start(ctx.clone(), Arc::clone(&backend))?;
+            let worker = if cfg!(feature = "dashboard") {
+                Some(Worker::start(ctx.clone(), backend)?)
+            } else {
+                None
+            };
             let invalid_settings = launch
                 .preview
                 .as_ref()
@@ -128,7 +142,7 @@ pub(super) fn open_dashboard_window(
                 preview_theme,
                 preview_cleanup: cleanup,
                 preview_ready: false,
-                show_live: backend_is_local,
+                show_live,
                 days,
                 snapshot: None,
                 selected: None,
@@ -151,7 +165,9 @@ pub(super) fn open_dashboard_window(
                 older_days: 7,
                 inactive_days: 7,
             };
-            dashboard.refresh();
+            if dashboard.worker.is_some() {
+                dashboard.refresh();
+            }
             if launch.page == Page::Settings {
                 dashboard.settings.open();
             }
@@ -169,13 +185,19 @@ pub(crate) enum Page {
     About,
 }
 
+impl Page {
+    pub(super) fn is_available(self) -> bool {
+        cfg!(feature = "dashboard") || matches!(self, Self::Settings | Self::About)
+    }
+}
+
 struct Dashboard {
     analytics: analytics::HistoryView,
     manage_view: manage::ManageView,
     management_refresh: bool,
     pending_preference: Option<(String, bool, bool)>,
     preference_status: Option<(String, Result<String, String>)>,
-    worker: Worker,
+    worker: Option<Worker>,
     signals: Option<WindowSignals>,
     system: Option<Arc<SystemChanges>>,
     contrast: Option<Palette>,
@@ -210,6 +232,9 @@ struct Dashboard {
 
 impl Dashboard {
     fn request(&mut self, action: Action) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
         if self.busy {
             return;
         }
@@ -220,7 +245,7 @@ impl Dashboard {
         };
         if let Some(preference) = preference {
             self.preference_status = None;
-            match self.worker.send(action) {
+            match worker.send(action) {
                 Ok(()) => {
                     self.busy = true;
                     self.pending_preference = Some(preference);
@@ -242,20 +267,30 @@ impl Dashboard {
     }
 
     fn send(&mut self, action: Action) {
-        match self.worker.send(action) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        match worker.send(action) {
             Ok(()) => self.busy = true,
             Err(error) => self.status = Some(Err(error.to_string())),
         }
     }
 
     fn refresh(&mut self) {
+        let Some(worker) = &self.worker else {
+            self.refresh_pending = false;
+            if self.page == Page::Settings {
+                self.settings.open();
+            }
+            return;
+        };
         self.refresh_pending = true;
         if self.loading {
             return;
         }
         self.refresh_pending = false;
         self.discard_load = false;
-        match self.worker.load(self.days, self.artifacts_pending) {
+        match worker.load(self.days, self.artifacts_pending) {
             Ok(()) => {
                 self.loading = true;
                 self.artifacts_pending = false;
@@ -366,7 +401,9 @@ impl Dashboard {
                         (Page::Settings, "Settings"),
                         (Page::About, "About"),
                     ] {
-                        if chrome::tab(ui, label, selected_page == page, compact).clicked() {
+                        if page.is_available()
+                            && chrome::tab(ui, label, selected_page == page, compact).clicked()
+                        {
                             self.navigate(page);
                         }
                     }
@@ -514,6 +551,8 @@ impl eframe::App for Dashboard {
                         .map(|item| item.identity.clone());
                 }
                 self.live = live;
+            } else if self.worker.is_none() {
+                self.refresh_pending = true;
             }
         }
         if let Some(system) = &self.system {
@@ -561,7 +600,7 @@ impl eframe::App for Dashboard {
                 }
             }
         }
-        if let Some(reply) = self.worker.poll() {
+        if let Some(reply) = self.worker.as_ref().and_then(Worker::poll) {
             self.busy = false;
             match reply {
                 Ok(Reply::Confirm(confirmation)) => {
@@ -599,7 +638,7 @@ impl eframe::App for Dashboard {
                 }
             }
         }
-        if let Some((days, result)) = self.worker.snapshot() {
+        if let Some((days, result)) = self.worker.as_ref().and_then(Worker::snapshot) {
             self.loading = false;
             match result {
                 Ok(mut snapshot) => {
@@ -631,14 +670,15 @@ impl eframe::App for Dashboard {
                 Err(_) => {}
             }
         }
-        let close_after_export = if let Some(result) = self.worker.exported() {
-            self.exporting = false;
-            let close = std::mem::take(&mut self.close_after_export) && result.is_ok();
-            self.export_status = Some(result);
-            close
-        } else {
-            false
-        };
+        let close_after_export =
+            if let Some(result) = self.worker.as_ref().and_then(Worker::exported) {
+                self.exporting = false;
+                let close = std::mem::take(&mut self.close_after_export) && result.is_ok();
+                self.export_status = Some(result);
+                close
+            } else {
+                false
+            };
         if !self.busy && !self.management_refresh && self.confirmation.is_none() {
             if let Some(focus) = self
                 .action_focus
@@ -721,7 +761,7 @@ impl eframe::App for Dashboard {
         }
         if self.preview_theme.is_some()
             && !self.preview_ready
-            && self.snapshot.is_some()
+            && (self.worker.is_none() || self.snapshot.is_some())
             && !self.busy
             && (self.page != Page::Settings || self.settings.ready())
         {

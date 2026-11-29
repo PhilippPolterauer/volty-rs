@@ -355,9 +355,9 @@ impl Dashboard {
             self.status = None;
             self.refresh();
         }
-        if let (Some(export), Some(snapshot)) = (export, snapshot) {
+        if let (Some(export), Some(snapshot), Some(worker)) = (export, snapshot, &self.worker) {
             match platform::save_path(frame) {
-                Ok(Some(path)) => match self.worker.export(path, snapshot, export) {
+                Ok(Some(path)) => match worker.export(path, snapshot, export) {
                     Ok(()) => {
                         self.exporting = true;
                         self.export_status = Some(Ok("Exporting readings…".to_owned()));

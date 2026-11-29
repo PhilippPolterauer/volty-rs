@@ -53,8 +53,10 @@ impl Options {
                 "about" => View::About,
                 value => return Err(invalid(format!("Unknown preview view {value:?}"))),
             }
-        } else {
+        } else if cfg!(feature = "dashboard") {
             View::History
+        } else {
+            View::Settings
         };
         let mut options = Self {
             view,
@@ -112,12 +114,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         super::DEFAULT_DAYS,
         window::WindowOptions {
             size: options.size,
-            page: match options.view {
-                View::History => window::Page::History,
-                View::Manage | View::Cleanup => window::Page::Manage,
-                View::Settings | View::InvalidSettings => window::Page::Settings,
-                View::About => window::Page::About,
-            },
+            page: options.view.page(),
             preview: Some(window::PreviewOptions {
                 theme: options.theme,
                 live,
@@ -126,6 +123,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             }),
         },
     )
+}
+
+impl View {
+    fn page(self) -> window::Page {
+        match self {
+            Self::History => window::Page::History,
+            Self::Manage | Self::Cleanup => window::Page::Manage,
+            Self::Settings | Self::InvalidSettings => window::Page::Settings,
+            Self::About => window::Page::About,
+        }
+    }
 }
 
 struct Profile(PathBuf);

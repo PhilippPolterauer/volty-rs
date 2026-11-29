@@ -9,8 +9,9 @@ description = "Windows system tray application for Volty"
 
 [features]
 ui-preview = []
-default = ["bluetooth", "self-update"]
+default = ["bluetooth", "dashboard", "self-update"]
 bluetooth = ["volty-bluetooth/windows-backend"]
+dashboard = []
 self-update = [
     "dep:semver",
     "dep:ureq",
