@@ -1,5 +1,6 @@
 use std::{
     io::{self, BufWriter, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -8,32 +9,34 @@ use std::{
     thread,
 };
 
-use eframe::egui::Context;
-
 use crate::history::HistoryDeletion;
-
-use super::manage::grouped;
 
 use super::{
     super::{
         management::{CleanupKind, CleanupResult, DashboardBackend, ManagedArtifact},
         model::{DashboardData, DashboardPoint},
     },
-    analytics::Export,
     chart::Chart,
+    platform::grouped_integer,
 };
+
+pub(in crate::dashboard) struct Export {
+    pub(in crate::dashboard) rows: Arc<Vec<(usize, usize)>>,
+    pub(in crate::dashboard) range: Range<usize>,
+    pub(in crate::dashboard) oldest_first: bool,
+}
 
 type ExportRequest = (PathBuf, Arc<Snapshot>, Export);
 type BackendError = Box<dyn std::error::Error>;
 
-pub(super) struct Snapshot {
-    pub(super) data: DashboardData,
-    pub(super) charts: Vec<Chart>,
-    pub(super) thresholds: Vec<u8>,
-    pub(super) artifacts: Option<Result<Vec<ManagedArtifact>, String>>,
+pub(in crate::dashboard) struct Snapshot {
+    pub(in crate::dashboard) data: DashboardData,
+    pub(in crate::dashboard) charts: Vec<Chart>,
+    pub(in crate::dashboard) thresholds: Vec<u8>,
+    pub(in crate::dashboard) artifacts: Option<Result<Vec<ManagedArtifact>, String>>,
 }
 
-pub(super) enum Action {
+pub(in crate::dashboard) enum Action {
     Recording {
         identity: String,
         enabled: bool,
@@ -52,7 +55,7 @@ pub(super) enum Action {
     Execute(Operation),
 }
 
-pub(super) enum Operation {
+pub(in crate::dashboard) enum Operation {
     Cleanup(Box<CleanupResult>),
     Forget {
         identity: String,
@@ -62,25 +65,25 @@ pub(super) enum Operation {
     DeleteArtifacts(Vec<ManagedArtifact>),
 }
 
-pub(super) struct Confirmation {
-    pub(super) title: String,
-    pub(super) action: &'static str,
-    pub(super) description: String,
-    pub(super) impact: Vec<String>,
-    pub(super) operation: Operation,
+pub(in crate::dashboard) struct Confirmation {
+    pub(in crate::dashboard) title: String,
+    pub(in crate::dashboard) action: &'static str,
+    pub(in crate::dashboard) description: String,
+    pub(in crate::dashboard) impact: Vec<String>,
+    pub(in crate::dashboard) operation: Operation,
 }
 
-pub(super) enum Reply {
+pub(in crate::dashboard) enum Reply {
     Confirm(Confirmation),
     Done(Option<String>, bool),
 }
 
-pub(super) struct Failure {
-    pub(super) message: String,
-    pub(super) refresh: bool,
+pub(in crate::dashboard) struct Failure {
+    pub(in crate::dashboard) message: String,
+    pub(in crate::dashboard) refresh: bool,
 }
 
-pub(super) struct Worker {
+pub(in crate::dashboard) struct Worker {
     send: mpsc::SyncSender<Action>,
     receive: mpsc::Receiver<Result<Reply, Failure>>,
     load: mpsc::SyncSender<(u32, bool)>,
@@ -90,20 +93,18 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn start(
-        ctx: Context,
-        backend: DashboardBackend,
-    ) -> io::Result<(Self, super::settings::Worker)> {
+    pub(in crate::dashboard) fn start(
+        wake: impl Fn() + Clone + Send + 'static,
+        backend: Arc<DashboardBackend>,
+    ) -> io::Result<Self> {
         let (send, requests) = mpsc::sync_channel(1);
         let (responses, receive) = mpsc::channel();
         let (load, loads) = mpsc::sync_channel(1);
         let (loaded, snapshots) = mpsc::channel();
         let (export, export_requests) = mpsc::sync_channel::<ExportRequest>(1);
         let (exported, exports) = mpsc::channel();
-        let backend = Arc::new(backend);
-        let settings = super::settings::Worker::start(ctx.clone(), Arc::clone(&backend))?;
         let read_backend = Arc::clone(&backend);
-        let repaint = ctx.clone();
+        let repaint = wake.clone();
         thread::Builder::new()
             .name("volty-dashboard-history".to_owned())
             .spawn(move || {
@@ -113,10 +114,10 @@ impl Worker {
                     if loaded.send((days, result)).is_err() {
                         break;
                     }
-                    repaint.request_repaint();
+                    repaint();
                 }
             })?;
-        let repaint = ctx.clone();
+        let repaint = wake.clone();
         thread::Builder::new()
             .name("volty-dashboard-export".to_owned())
             .spawn(move || {
@@ -127,10 +128,10 @@ impl Worker {
                     if exported.send(result).is_err() {
                         break;
                     }
-                    repaint.request_repaint();
+                    repaint();
                 }
             })?;
-        let repaint = ctx.clone();
+        let repaint = wake.clone();
         thread::Builder::new()
             .name("volty-dashboard-data".to_owned())
             .spawn(move || {
@@ -146,39 +147,36 @@ impl Worker {
                     if responses.send(response).is_err() {
                         break;
                     }
-                    repaint.request_repaint();
+                    repaint();
                 }
             })?;
-        Ok((
-            Self {
-                send,
-                receive,
-                load,
-                snapshots,
-                export,
-                exports,
-            },
-            settings,
-        ))
+        Ok(Self {
+            send,
+            receive,
+            load,
+            snapshots,
+            export,
+            exports,
+        })
     }
 
-    pub(super) fn send(&self, action: Action) -> io::Result<()> {
+    pub(in crate::dashboard) fn send(&self, action: Action) -> io::Result<()> {
         self.send.try_send(action).map_err(queue_error)
     }
 
-    pub(super) fn poll(&self) -> Option<Result<Reply, Failure>> {
+    pub(in crate::dashboard) fn poll(&self) -> Option<Result<Reply, Failure>> {
         self.receive.try_recv().ok()
     }
 
-    pub(super) fn load(&self, days: u32, artifacts: bool) -> io::Result<()> {
+    pub(in crate::dashboard) fn load(&self, days: u32, artifacts: bool) -> io::Result<()> {
         self.load.try_send((days, artifacts)).map_err(queue_error)
     }
 
-    pub(super) fn snapshot(&self) -> Option<(u32, Result<Snapshot, String>)> {
+    pub(in crate::dashboard) fn snapshot(&self) -> Option<(u32, Result<Snapshot, String>)> {
         self.snapshots.try_recv().ok()
     }
 
-    pub(super) fn export(
+    pub(in crate::dashboard) fn export(
         &self,
         path: PathBuf,
         snapshot: Arc<Snapshot>,
@@ -189,7 +187,7 @@ impl Worker {
             .map_err(queue_error)
     }
 
-    pub(super) fn exported(&self) -> Option<Result<String, String>> {
+    pub(in crate::dashboard) fn exported(&self) -> Option<Result<String, String>> {
         self.exports.try_recv().ok()
     }
 }
@@ -305,7 +303,11 @@ fn handle(backend: &DashboardBackend, action: Action) -> Result<Reply, BackendEr
                         .affected
                         .iter()
                         .map(|device| {
-                            format!("{} · {} readings", device.name, grouped(device.samples))
+                            format!(
+                                "{} · {} readings",
+                                device.name,
+                                grouped_integer(device.samples)
+                            )
                         })
                         .collect(),
                     operation: Operation::Cleanup(Box::new(preview)),
@@ -354,7 +356,7 @@ fn preview_text(preview: &CleanupResult, includes_preferences: bool) -> String {
     };
     format!(
         "{} {} across {} {}.{range}",
-        grouped(preview.samples),
+        grouped_integer(preview.samples),
         if preview.samples == 1 {
             "reading"
         } else {
@@ -550,7 +552,7 @@ mod tests {
         );
 
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let (worker, _settings) = Worker::start(Context::default(), backend).unwrap();
+        let worker = Worker::start(|| {}, Arc::new(backend)).unwrap();
         worker.load(1, false).unwrap();
         let export = directory.join("history.csv");
         std::fs::write(&export, "previous export").unwrap();

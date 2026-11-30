@@ -367,7 +367,7 @@ foreach ($arch in $architectures) {
         $cargoArguments = @(
             'build', '--locked', '--manifest-path', (Join-Path $repoRoot 'Cargo.toml'),
             '--package', 'volty-tray', '--target', $triple, '--target-dir', $managedTarget,
-            '--no-default-features', '--features', 'bluetooth'
+            '--no-default-features', '--features', 'bluetooth,dashboard'
         )
         if ($Configuration -eq 'Release') {
             $cargoArguments += '--release'

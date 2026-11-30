@@ -37,10 +37,10 @@ jobs:
       - name: Build tray with default features
         run: cargo build -p volty-tray --locked
 
-      - name: Lint tray without self-updates
+      - name: Lint tray-only configuration
         run: cargo clippy -p volty-tray --all-targets --locked --no-default-features --features bluetooth -- -D warnings
 
-      - name: Test tray without self-updates
+      - name: Test tray-only configuration
         run: cargo test -p volty-tray --locked --no-default-features --features bluetooth
 
   msrv:

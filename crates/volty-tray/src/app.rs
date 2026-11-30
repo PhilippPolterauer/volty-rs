@@ -492,8 +492,8 @@ impl App {
 
     fn handle_tray_action(&mut self, action: TrayAction) -> Result<bool, Box<dyn Error>> {
         match action {
-            TrayAction::OpenDashboard => self.launch_dashboard("--window")?,
-            TrayAction::OpenSettings => self.launch_dashboard("--settings")?,
+            TrayAction::OpenDashboard => self.launch_window(&["dashboard"])?,
+            TrayAction::OpenSettings => self.launch_window(&["settings"])?,
             TrayAction::StartupCommandError(error) => {
                 self.record_event(
                     LogLevel::Warn,
@@ -502,7 +502,7 @@ impl App {
             }
             TrayAction::DashboardResult(Ok(())) => {}
             TrayAction::DashboardResult(Err(error)) => {
-                self.report_error("Dashboard error", &error)?;
+                self.report_error("Window error", &error)?;
             }
             TrayAction::DiscoverDevicesNow => self.discover_devices_now()?,
             TrayAction::OpenLogFile => self.open_log_file()?,
@@ -543,7 +543,7 @@ impl App {
                         | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
                 );
             }
-            TrayAction::About => self.launch_dashboard("--about")?,
+            TrayAction::About => self.launch_window(&["about"])?,
             TrayAction::ResetVolty => self.reset_volty()?,
             TrayAction::Quit => {
                 self.record_event(LogLevel::Info, "Volty shutting down")?;
@@ -554,16 +554,16 @@ impl App {
         Ok(true)
     }
 
-    fn launch_dashboard(&mut self, page_flag: &'static str) -> Result<(), Box<dyn Error>> {
+    fn launch_window(&mut self, arguments: &'static [&'static str]) -> Result<(), Box<dyn Error>> {
         let action_sender = self.tray.action_sender();
         if let Err(error) = thread::Builder::new()
-            .name("volty-dashboard".to_owned())
+            .name("volty-window".to_owned())
             .spawn(move || {
                 use std::os::windows::process::CommandExt;
 
                 let result = (|| {
                     std::process::Command::new(std::env::current_exe()?)
-                        .args(["dashboard", page_flag, "--days", "7"])
+                        .args(arguments)
                         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
                         .spawn()
                         .map(|_| ())
@@ -578,8 +578,8 @@ impl App {
             })
         {
             self.report_error(
-                "Dashboard error",
-                &format!("could not start dashboard worker thread: {error}"),
+                "Window error",
+                &format!("could not start window worker thread: {error}"),
             )?;
         }
         Ok(())

@@ -53,6 +53,7 @@ profile's dependency cache.
 ./scripts/ui-preview.ps1 Settings -Size 1024x760 -NoBuild
 ./scripts/ui-preview.ps1 InvalidSettings -Theme Light -NoBuild
 ./scripts/ui-preview.ps1 History -Empty -NoBuild
+./scripts/ui-preview.ps1 Typography -NoBuild
 ./scripts/ui-preview.ps1 -Stop
 ```
 
@@ -62,16 +63,17 @@ requested content and saves the native window as PNG. `-Size` takes logical
 pixels. It sets the dashboard client area or the Settings outer window.
 `-Narrow` selects 700 × 560.
 
+`Typography` compares the current Verdana treatment with other weights, sizes,
+contrasts, and fonts using the selected theme.
+
+The native dashboard uses GPUI. Release builds need the Windows SDK's
+`fxc.exe`, which GPUI locates automatically or via `GPUI_FXC_PATH`.
+
 The launcher restarts the preview executable for this checkout. Volty's
 installed tray, dashboard, and Settings can stay open. Every launch starts
 with fresh sample history, live device states, and preferences. Cleanup,
 device controls, and Settings saves use the disposable profile. The startup
 checkbox and test-notification command simulate their effects for UI testing.
-
-On the Windows development machine, the first preview build took about
-38 seconds. Subsequent Rust edits rebuilt in about 4 seconds, and the
-tested `-NoBuild` scenarios reached their capture-ready state in
-0.25–0.61 seconds.
 
 For a visual change, rebuild and capture the affected scenario. For fixture
 or isolation changes, also run the focused tests. Run the workspace checks

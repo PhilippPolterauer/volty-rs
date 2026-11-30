@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('History', 'Manage', 'Cleanup', 'Settings', 'InvalidSettings', 'About')]
+    [ValidateSet('History', 'Manage', 'Cleanup', 'Settings', 'InvalidSettings', 'About', 'Typography')]
     [string] $View = 'History',
     [ValidateSet('Dark', 'Light', 'System')]
     [string] $Theme = 'Dark',
@@ -29,10 +29,11 @@ if ($Size) {
 $workspace = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $workspace 'target'
 $previewDirectory = Join-Path $target 'ui-preview'
-$executable = Join-Path $previewDirectory 'volty-ui-preview.exe'
+$name = 'volty-preview'
+$executable = Join-Path $previewDirectory "$name.exe"
 
 function Stop-Preview {
-    foreach ($preview in Get-Process -Name 'volty-ui-preview' -ErrorAction SilentlyContinue) {
+    foreach ($preview in Get-Process -Name $name -ErrorAction SilentlyContinue) {
         if ($preview.Path -ine $executable) { continue }
         if (-not $preview.HasExited -and $preview.CloseMainWindow()) {
             [void] $preview.WaitForExit(1800)
@@ -99,13 +100,14 @@ public static class VoltyUiPreviewCapture
 '@
 }
 
-$caption = if ($View -in @('Settings', 'InvalidSettings')) { ' Settings' } elseif ($View -eq 'About') { ' About' } else { ' Dashboard' }
+$caption = if ($View -in @('Settings', 'InvalidSettings')) { ' Settings' } elseif ($View -in @('About', 'Typography')) { " $View" } else { ' Dashboard' }
+$titlePrefix = 'Volty UI Preview'
 $ready = $false
 while (-not $ready -and $launch.Elapsed.TotalSeconds -lt 12) {
     $process.Refresh()
     if ($process.HasExited) { throw "Preview exited with code $($process.ExitCode)." }
     $window = $process.MainWindowHandle
-    $ready = $window -ne [IntPtr]::Zero -and $process.MainWindowTitle.StartsWith('Volty UI Preview') -and
+    $ready = $window -ne [IntPtr]::Zero -and $process.MainWindowTitle.StartsWith($titlePrefix) -and
         $process.MainWindowTitle.EndsWith($caption)
     if (-not $ready) { Start-Sleep -Milliseconds 30 }
 }

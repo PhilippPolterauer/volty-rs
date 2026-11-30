@@ -7,10 +7,11 @@ use std::{
     thread,
 };
 
-use eframe::egui::{self, Context};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{ptr, sync::LazyLock};
+
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, HANDLE, HWND, SYSTEMTIME, WAIT_FAILED, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, FILETIME, HANDLE, SYSTEMTIME, WAIT_FAILED, WAIT_OBJECT_0},
+    Globalization::{GetLocaleInfoEx, GetNumberFormatEx, LOCALE_SDECIMAL},
     System::{
         Threading::{
             CreateEventW, OpenEventW, SetEvent, WaitForMultipleObjects, EVENT_MODIFY_STATE,
@@ -21,154 +22,13 @@ use windows_sys::Win32::{
             TzSpecificLocalTimeToSystemTimeEx,
         },
     },
-    UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
-        OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    },
 };
 
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, ptr};
-
-use super::super::{
-    design::{apply_title_bar, Palette},
-    live::{self, LiveDevice},
-};
+use super::super::live::{self, LiveDevice};
 use crate::{
     config::{AppConfig, AppTheme},
     win32::to_wide,
 };
-
-pub(super) fn hwnd(window: &impl HasWindowHandle) -> Option<HWND> {
-    match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
-        _ => None,
-    }
-}
-
-#[derive(Default)]
-pub(super) struct SystemChanges {
-    pub(super) appearance: AtomicBool,
-    pub(super) resume: AtomicBool,
-}
-
-pub(super) fn listen_to_system(window: HWND, ctx: Context) -> io::Result<Arc<SystemChanges>> {
-    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
-    let changes = Arc::new(SystemChanges::default());
-    let state = Box::into_raw(Box::new((ctx, Arc::clone(&changes))));
-    // SAFETY: installation runs on the window's owning thread. WM_NCDESTROY reclaims state.
-    if unsafe { SetWindowSubclass(window, Some(system_message), 1, state.expose_provenance()) } == 0
-    {
-        // SAFETY: failed installation leaves ownership with this function.
-        drop(unsafe { Box::from_raw(state) });
-        return Err(io::Error::other(
-            "Could not subscribe to dashboard system messages",
-        ));
-    }
-    Ok(changes)
-}
-
-unsafe extern "system" fn system_message(
-    window: HWND,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    id: usize,
-    data: usize,
-) -> isize {
-    use windows_sys::Win32::UI::{
-        Shell::{DefSubclassProc, RemoveWindowSubclass},
-        WindowsAndMessaging::{
-            PBT_APMRESUMEAUTOMATIC, WM_NCDESTROY, WM_NCHITTEST, WM_POWERBROADCAST,
-            WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
-        },
-    };
-    let state = ptr::with_exposed_provenance_mut::<(Context, Arc<SystemChanges>)>(data);
-    match message {
-        WM_NCHITTEST => {
-            if let Some(edge) = resize_hit(window, lparam) {
-                return edge;
-            }
-        }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED | WM_POWERBROADCAST => {
-            // SAFETY: the subclass owns this state until WM_NCDESTROY on this thread.
-            let (ctx, changes) = unsafe { &*state };
-            if message != WM_POWERBROADCAST {
-                changes.appearance.store(true, Ordering::Release);
-                ctx.request_repaint();
-            } else if wparam == PBT_APMRESUMEAUTOMATIC as usize {
-                changes.resume.store(true, Ordering::Release);
-                ctx.request_repaint();
-            }
-        }
-        WM_NCDESTROY => {
-            // SAFETY: remove the installed callback before releasing its uniquely owned state.
-            unsafe {
-                RemoveWindowSubclass(window, Some(system_message), id);
-                drop(Box::from_raw(state));
-            }
-        }
-        _ => {}
-    }
-    // SAFETY: this forwards the unmodified message through the native subclass chain.
-    unsafe { DefSubclassProc(window, message, wparam, lparam) }
-}
-
-fn resize_hit(window: HWND, point: isize) -> Option<isize> {
-    use windows_sys::Win32::{
-        Foundation::RECT,
-        UI::{
-            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
-            WindowsAndMessaging::{
-                GetWindowRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
-                HTTOP, HTTOPLEFT, HTTOPRIGHT, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
-            },
-        },
-    };
-    let mut bounds = RECT::default();
-    // SAFETY: the subclass receives a live HWND and bounds is writable. Both
-    // the message coordinates and GetWindowRect use this window's screen pixels.
-    let (horizontal, vertical) = unsafe {
-        if IsZoomed(window) != 0 || GetWindowRect(window, &mut bounds) == 0 {
-            return None;
-        }
-        let dpi = GetDpiForWindow(window);
-        let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-        (
-            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding,
-            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding,
-        )
-    };
-    let x = i32::from(point as i16);
-    let y = i32::from((point >> 16) as i16);
-    if !(bounds.left..bounds.right).contains(&x) || !(bounds.top..bounds.bottom).contains(&y) {
-        return None;
-    }
-    let left = x < bounds.left + horizontal;
-    let right = x >= bounds.right - horizontal;
-    let top = y < bounds.top + vertical;
-    let bottom = y >= bounds.bottom - vertical;
-    Some(match (left, right, top, bottom) {
-        (true, _, true, _) => HTTOPLEFT,
-        (_, true, true, _) => HTTOPRIGHT,
-        (true, _, _, true) => HTBOTTOMLEFT,
-        (_, true, _, true) => HTBOTTOMRIGHT,
-        (_, _, true, _) => HTTOP,
-        (_, _, _, true) => HTBOTTOM,
-        (true, _, _, _) => HTLEFT,
-        (_, true, _, _) => HTRIGHT,
-        _ => return None,
-    } as isize)
-}
-
-pub(super) fn update_title_bar(
-    window: &impl HasWindowHandle,
-    theme: egui::Theme,
-    contrast: Option<Palette>,
-) {
-    if let Some(window) = hwnd(window) {
-        apply_title_bar(window, contrast.is_none() && theme == egui::Theme::Dark);
-    }
-}
 
 const DATA_CHANGED: &str = "Local\\VoltyDashboardDataChanged";
 const LIVE_CHANGED: &str = "Local\\VoltyLiveDevicesChanged";
@@ -196,14 +56,14 @@ fn signal_event(name: &str) {
     }
 }
 
-pub(super) enum Signal {
+pub(in crate::dashboard) enum Signal {
     Activate,
     Navigate(super::Page),
     Shutdown,
     Appearance(AppTheme),
 }
 
-pub(super) struct LiveUpdate(pub(super) Option<Vec<LiveDevice>>);
+pub(in crate::dashboard) struct LiveUpdate(pub(in crate::dashboard) Option<Vec<LiveDevice>>);
 
 struct Event(HANDLE);
 
@@ -240,15 +100,15 @@ impl Drop for Event {
     }
 }
 
-pub(super) struct WindowSignals {
-    pub(super) receive: mpsc::Receiver<Signal>,
+pub(in crate::dashboard) struct WindowSignals {
+    pub(in crate::dashboard) receive: mpsc::Receiver<Signal>,
     stop: Arc<Event>,
     changed: Arc<AtomicBool>,
     live: Arc<Mutex<Option<LiveUpdate>>>,
 }
 
 impl WindowSignals {
-    pub(super) fn start(ctx: Context) -> io::Result<Self> {
+    pub(in crate::dashboard) fn start(wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let activation = Event::open(crate::DASHBOARD_ACTIVATION_EVENT)?;
         let shutdown = Event::open(crate::DASHBOARD_SHUTDOWN_EVENT)?;
         let settings = Event::open(crate::DASHBOARD_SETTINGS_ACTIVATION_EVENT)?;
@@ -277,12 +137,12 @@ impl WindowSignals {
                 let update_live = || {
                     let state = live::read();
                     *thread_live.lock().unwrap() = Some(LiveUpdate(state));
-                    ctx.request_repaint();
+                    wake();
                 };
                 let update_appearance = || {
                     if let Ok(config) = AppConfig::load() {
                         let _ = send.send(Signal::Appearance(config.app_theme));
-                        ctx.request_repaint();
+                        wake();
                     }
                 };
                 update_live();
@@ -305,20 +165,20 @@ impl WindowSignals {
                         WAIT_OBJECT_0 => break,
                         result if result == WAIT_OBJECT_0 + 1 => {
                             let _ = send.send(Signal::Shutdown);
-                            ctx.request_repaint();
+                            wake();
                             break;
                         }
                         result if result == WAIT_OBJECT_0 + 2 => {
                             if send.send(Signal::Activate).is_err() {
                                 break;
                             }
-                            ctx.request_repaint();
+                            wake();
                             update_live();
                             update_appearance();
                         }
                         result if result == WAIT_OBJECT_0 + 3 => {
                             if !thread_changed.swap(true, Ordering::AcqRel) {
-                                ctx.request_repaint();
+                                wake();
                             }
                         }
                         result if result == WAIT_OBJECT_0 + 4 => update_live(),
@@ -332,7 +192,7 @@ impl WindowSignals {
                             if send.send(Signal::Navigate(page)).is_err() {
                                 break;
                             }
-                            ctx.request_repaint();
+                            wake();
                         }
                         WAIT_FAILED => {
                             eprintln!(
@@ -356,15 +216,15 @@ impl WindowSignals {
         })
     }
 
-    pub(super) fn take_change(&self) -> bool {
+    pub(in crate::dashboard) fn take_change(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)
     }
 
-    pub(super) fn take_live(&self, ctx: &Context) -> Option<LiveUpdate> {
+    pub(in crate::dashboard) fn take_live(&self, wake: impl FnOnce()) -> Option<LiveUpdate> {
         match self.live.try_lock() {
             Ok(mut live) => live.take(),
             Err(TryLockError::WouldBlock) => {
-                ctx.request_repaint();
+                wake();
                 None
             }
             Err(TryLockError::Poisoned(_)) => None,
@@ -379,46 +239,50 @@ impl Drop for WindowSignals {
     }
 }
 
-pub(super) fn save_path(frame: &eframe::Frame) -> io::Result<Option<PathBuf>> {
-    let window =
-        hwnd(frame).ok_or_else(|| io::Error::other("expected a Win32 dashboard window"))?;
-    let mut filename = [0_u16; 32768];
-    let default = to_wide("volty-battery-history.csv");
-    filename[..default.len()].copy_from_slice(&default);
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: window,
-        lpstrFile: filename.as_mut_ptr(),
-        nMaxFile: filename.len() as u32,
-        Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
-        ..Default::default()
+pub(in crate::dashboard) fn grouped_integer(value: u64) -> String {
+    static DECIMAL_SEPARATOR: LazyLock<Vec<u16>> = LazyLock::new(|| {
+        let mut buffer = [0; 8];
+        // SAFETY: the null locale name selects the current user, and the buffer can hold the stated length.
+        let len = unsafe {
+            GetLocaleInfoEx(
+                ptr::null(),
+                LOCALE_SDECIMAL,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
+        buffer[..len.saturating_sub(1).max(0) as usize].to_vec()
+    });
+    let plain = value.to_string();
+    let input = crate::win32::to_wide(&plain);
+    let mut output = [0; 128];
+    // SAFETY: input is NUL-terminated and the output buffer can hold the stated length.
+    let len = unsafe {
+        GetNumberFormatEx(
+            ptr::null(),
+            0,
+            input.as_ptr(),
+            ptr::null(),
+            output.as_mut_ptr(),
+            output.len() as i32,
+        )
     };
-    let filter: Vec<u16> = "CSV files\0*.csv\0\0".encode_utf16().collect();
-    let extension = to_wide("csv");
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.lpstrDefExt = extension.as_ptr();
-    // SAFETY: the owner is live and the dialog, buffers, and strings remain valid until it returns.
-    if unsafe { GetSaveFileNameW(&mut dialog) } != 0 {
-        let length = filename
-            .iter()
-            .position(|&ch| ch == 0)
-            .unwrap_or(filename.len());
-        return Ok(Some(OsString::from_wide(&filename[..length]).into()));
+    if len <= 1 || DECIMAL_SEPARATOR.is_empty() {
+        return plain;
     }
-    // SAFETY: this retrieves the status of the common dialog that just returned.
-    match unsafe { CommDlgExtendedError() } {
-        0 => Ok(None),
-        code => Err(io::Error::other(format!(
-            "Save dialog failed (0x{code:04X})"
-        ))),
-    }
+    let output = &output[..len as usize - 1];
+    let end = output
+        .windows(DECIMAL_SEPARATOR.len())
+        .rposition(|part| part == *DECIMAL_SEPARATOR)
+        .unwrap_or(output.len());
+    String::from_utf16_lossy(&output[..end])
 }
 
-pub(super) fn date(timestamp: i64) -> String {
+pub(in crate::dashboard) fn date(timestamp: i64) -> String {
     format_date(timestamp, false)
 }
 
-pub(super) fn exact_date(timestamp: i64) -> String {
+pub(in crate::dashboard) fn exact_date(timestamp: i64) -> String {
     format_date(timestamp, true)
 }
 
@@ -446,7 +310,7 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-pub(super) fn summary_date(timestamp: i64) -> String {
+pub(in crate::dashboard) fn summary_date(timestamp: i64) -> String {
     let Some(time) = local_time(timestamp) else {
         return "—".to_owned();
     };
@@ -457,16 +321,6 @@ pub(super) fn summary_date(timestamp: i64) -> String {
         time.wHour,
         time.wMinute
     )
-}
-
-pub(super) fn chart_date(timestamp: i64, short_range: bool) -> String {
-    let Some(time) = local_time(timestamp) else {
-        return "—".to_owned();
-    };
-    if short_range {
-        return format!("{:02}:{:02}", time.wHour, time.wMinute);
-    }
-    format!("{} {}", time.wDay, MONTHS[usize::from(time.wMonth - 1)])
 }
 
 fn local_time(timestamp: i64) -> Option<SYSTEMTIME> {
@@ -506,7 +360,7 @@ fn unix_time(time: &SYSTEMTIME) -> Option<i64> {
     })
 }
 
-pub(super) fn chart_ticks(start: i64, end: i64, width: f32) -> Vec<(i64, String)> {
+pub(in crate::dashboard) fn chart_ticks(start: i64, end: i64, width: f32) -> Vec<(i64, String)> {
     const HOUR: i64 = 3600;
     const DAY: i64 = 24 * HOUR;
     let Some(wall_start) = local_time(start).as_ref().and_then(unix_time) else {

@@ -1,7 +1,5 @@
 use std::{collections::BTreeMap, io};
 
-use serde::Serialize;
-
 use crate::{
     history::{HistorySample, HistoryStore},
     provider::is_invalid_hidpp_slot,
@@ -10,17 +8,16 @@ use crate::{
 pub(super) const OFFLINE_AFTER_SECONDS: i64 = 15 * 60;
 pub(super) const SECONDS_PER_DAY: i64 = 86_400;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct DashboardData {
     pub(super) generated_at: i64,
     pub(super) window_days: u32,
     pub(super) management_allowed: bool,
     pub(super) devices: Vec<DashboardDevice>,
     pub(super) inventory: Vec<DashboardInventoryDevice>,
-    pub(super) settings: Option<DashboardSettings>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DashboardSettings {
     pub(super) app_theme: String,
     pub(super) battery_color_red_max_percent: u8,
@@ -40,7 +37,7 @@ pub(super) struct DashboardSettings {
     pub(super) startup_error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DashboardInventoryDevice {
     pub(super) identity: String,
     pub(super) name: String,
@@ -51,7 +48,7 @@ pub(super) struct DashboardInventoryDevice {
     pub(super) pinned: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct DashboardDevice {
     pub(super) identity: String,
     pub(super) name: String,
@@ -59,24 +56,19 @@ pub(super) struct DashboardDevice {
     pub(super) charging: bool,
     pub(super) first_at: i64,
     pub(super) last_at: i64,
-    pub(super) samples: u64,
-    pub(super) percent_per_day: Option<f64>,
-    pub(super) eta_seconds: Option<i64>,
     pub(super) online: bool,
-    pub(super) online_seconds: i64,
-    pub(super) offline_seconds: i64,
     pub(super) sessions: Vec<DashboardSession>,
     pub(super) points: Vec<DashboardPoint>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DashboardSession {
     pub(super) start: i64,
     pub(super) end: i64,
     pub(super) online: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DashboardPoint {
     pub(super) t: i64,
     pub(super) p: Option<u8>,
@@ -112,7 +104,6 @@ pub(super) fn build_data(
             .last()
             .ok_or_else(|| io::Error::other("history device has no latest sample"))?;
         let sessions = derive_sessions(&device_samples, generated_at, window_start);
-        let (online_seconds, offline_seconds) = session_durations(&sessions);
         devices.push(DashboardDevice {
             identity: summary.identity,
             name: summary.name,
@@ -120,12 +111,7 @@ pub(super) fn build_data(
             charging: latest.charging,
             first_at: summary.first_at,
             last_at: summary.last_at,
-            samples: summary.samples,
-            percent_per_day: summary.percent_per_day,
-            eta_seconds: estimate_eta(latest.percent, latest.charging, summary.percent_per_day),
             online: is_online(summary.last_at, generated_at),
-            online_seconds,
-            offline_seconds,
             sessions,
             points: device_samples
                 .into_iter()
@@ -145,7 +131,6 @@ pub(super) fn build_data(
         management_allowed,
         devices,
         inventory,
-        settings: None,
     })
 }
 
@@ -193,38 +178,8 @@ fn push_session(sessions: &mut Vec<DashboardSession>, start: i64, end: i64, onli
     sessions.push(DashboardSession { start, end, online });
 }
 
-fn session_durations(sessions: &[DashboardSession]) -> (i64, i64) {
-    sessions
-        .iter()
-        .fold((0_i64, 0_i64), |(online, offline), session| {
-            let duration = session.end.saturating_sub(session.start);
-            if session.online {
-                (online.saturating_add(duration), offline)
-            } else {
-                (online, offline.saturating_add(duration))
-            }
-        })
-}
-
 fn is_online(last_at: i64, generated_at: i64) -> bool {
     last_at <= generated_at && generated_at.saturating_sub(last_at) <= OFFLINE_AFTER_SECONDS
-}
-
-fn estimate_eta(
-    latest_percent: Option<u8>,
-    charging: bool,
-    percent_per_day: Option<f64>,
-) -> Option<i64> {
-    if charging {
-        return None;
-    }
-    let (Some(percent), Some(rate)) = (latest_percent, percent_per_day) else {
-        return None;
-    };
-    if !rate.is_finite() || rate <= 0.0 {
-        return None;
-    }
-    Some((f64::from(percent) * SECONDS_PER_DAY as f64 / rate).round() as i64)
 }
 
 #[cfg(test)]
@@ -313,31 +268,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(session_durations(&sessions), (2_100, 500));
         assert!(is_online(3_000, 3_600));
         assert!(!is_online(2_000, 3_000));
-    }
-
-    #[test]
-    fn eta_requires_discharge_and_a_positive_rate() {
-        assert_eq!(estimate_eta(Some(50), false, Some(25.0)), Some(172_800));
-        assert_eq!(estimate_eta(Some(50), true, Some(25.0)), None);
-        assert_eq!(estimate_eta(Some(50), false, None), None);
-        assert_eq!(estimate_eta(Some(50), false, Some(0.0)), None);
-    }
-
-    #[test]
-    fn management_capability_is_serialized_for_both_read_only_and_interactive_data() {
-        let read_only = build_data(Vec::new(), 7, 100, 0, false, Vec::new()).unwrap();
-        let interactive = build_data(Vec::new(), 7, 100, 0, true, Vec::new()).unwrap();
-
-        assert_eq!(
-            serde_json::to_value(read_only).unwrap()["management_allowed"],
-            false
-        );
-        assert_eq!(
-            serde_json::to_value(interactive).unwrap()["management_allowed"],
-            true
-        );
     }
 }

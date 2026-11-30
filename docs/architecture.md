@@ -65,11 +65,8 @@ The XInput player slot is the best available device identity. See
 [HID support and adding devices](hid-battery-support.md).
 
 The Windows tray crate centralizes application icons in `app_icon.rs`.
-`dashboard/model.rs` aggregates history and `dashboard/render.rs` generates
-standalone HTML exports. The native dashboard uses egui with the OpenGL
-renderer and the Windows AccessKit adapter. Settings is a separate Win32
-window with native controls. Both use the semantic colors in
-`dashboard/design.rs` and retain the Windows title bar.
+`dashboard/model.rs` prepares battery history for the native dashboard. GPUI
+provides the dashboard, Settings, and About in one Windows window.
 
 ## Reactive desktop state
 

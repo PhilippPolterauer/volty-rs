@@ -1,4 +1,4 @@
-//! Disposable fixtures for iterating on the native renderers.
+//! Disposable fixtures for iterating on the native dashboard.
 
 use std::{
     error::Error,
@@ -14,13 +14,14 @@ use crate::{
 };
 
 use super::{
+    gpui_window::{self, Preview},
     live::{LiveDevice, LiveLevel, LiveReading},
     management::DashboardBackend,
     window,
 };
 
 const USAGE: &str =
-    "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about]
+    "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about|typography]
                        [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,7 @@ enum View {
     Settings,
     InvalidSettings,
     About,
+    Typography,
 }
 
 struct Options {
@@ -51,10 +53,13 @@ impl Options {
                 "settings" => View::Settings,
                 "invalid-settings" => View::InvalidSettings,
                 "about" => View::About,
+                "typography" => View::Typography,
                 value => return Err(invalid(format!("Unknown preview view {value:?}"))),
             }
-        } else {
+        } else if cfg!(feature = "dashboard") {
             View::History
+        } else {
+            View::Settings
         };
         let mut options = Self {
             view,
@@ -105,27 +110,36 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     let options = Options::parse(args)?;
     let profile = Profile::create()?;
-    let live = seed(&profile.0, options.theme, options.empty)?;
+    let live = seed(
+        &profile.0,
+        options.theme,
+        options.empty || options.view == View::Typography,
+    )?;
     let backend = DashboardBackend::preview(profile.0.clone());
-    window::open_dashboard_window(
+    gpui_window::open(
         backend,
         super::DEFAULT_DAYS,
-        window::WindowOptions {
-            size: options.size,
-            page: match options.view {
-                View::History => window::Page::History,
-                View::Manage | View::Cleanup => window::Page::Manage,
-                View::Settings | View::InvalidSettings => window::Page::Settings,
-                View::About => window::Page::About,
-            },
-            preview: Some(window::PreviewOptions {
-                theme: options.theme,
-                live,
-                cleanup: options.view == View::Cleanup,
-                invalid_settings: options.view == View::InvalidSettings,
-            }),
-        },
+        options.view.page(),
+        options.size,
+        Some(Preview {
+            theme: options.theme,
+            live,
+            cleanup: options.view == View::Cleanup,
+            invalid_settings: options.view == View::InvalidSettings,
+            typography: options.view == View::Typography,
+        }),
     )
+}
+
+impl View {
+    fn page(self) -> window::Page {
+        match self {
+            Self::History => window::Page::History,
+            Self::Manage | Self::Cleanup => window::Page::Manage,
+            Self::Settings | Self::InvalidSettings => window::Page::Settings,
+            Self::About | Self::Typography => window::Page::About,
+        }
+    }
 }
 
 struct Profile(PathBuf);
