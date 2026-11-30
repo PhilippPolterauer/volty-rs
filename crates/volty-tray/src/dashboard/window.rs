@@ -364,7 +364,6 @@ impl Dashboard {
                         (Page::History, "Battery history"),
                         (Page::Manage, "Manage data"),
                         (Page::Settings, "Settings"),
-                        (Page::About, "About"),
                     ] {
                         if chrome::tab(ui, label, selected_page == page, compact).clicked() {
                             self.navigate(page);
@@ -373,6 +372,15 @@ impl Dashboard {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     chrome::controls(ui);
+                    ui.menu_button("More", |ui| {
+                        if ui
+                            .selectable_label(self.page == Page::About, "About Volty")
+                            .clicked()
+                        {
+                            self.navigate(Page::About);
+                            ui.close();
+                        }
+                    });
                     if matches!(self.page, Page::History | Page::Manage) {
                         if ui.button("Refresh").clicked() {
                             self.status = None;

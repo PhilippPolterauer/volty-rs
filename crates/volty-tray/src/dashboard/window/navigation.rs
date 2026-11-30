@@ -18,8 +18,8 @@ pub(super) fn surface(
     let hovered = response.hovered();
     let fill = match (selected, pressed, hovered) {
         (true, true, _) => base.lerp_to_gamma(accent, 0.22),
-        (true, false, true) => base.lerp_to_gamma(accent, 0.14),
-        (true, false, false) => base.lerp_to_gamma(accent, 0.09),
+        (true, false, true) => base.lerp_to_gamma(accent, 0.20),
+        (true, false, false) => base.lerp_to_gamma(accent, 0.16),
         (false, true, _) => visuals.widgets.hovered.bg_fill.lerp_to_gamma(accent, 0.14),
         (false, false, true) => visuals.widgets.hovered.weak_bg_fill,
         (false, false, false) => base,
@@ -27,7 +27,7 @@ pub(super) fn surface(
     let border = if response.has_focus() {
         Stroke::new(2.0, accent)
     } else if selected {
-        Stroke::new(1.0, visuals.window_stroke.color.lerp_to_gamma(accent, 0.32))
+        Stroke::new(1.0, visuals.window_stroke.color.lerp_to_gamma(accent, 0.60))
     } else {
         Stroke::NONE
     };

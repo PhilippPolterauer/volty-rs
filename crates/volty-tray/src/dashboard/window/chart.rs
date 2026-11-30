@@ -63,9 +63,9 @@ impl Forecast {
 
     pub(super) fn rate_label(self) -> String {
         if self.latest.c {
-            format!("{:.1} pp/hour", self.rate.abs() / 24.0)
+            format!("{:.1}%/hour", self.rate.abs() / 24.0)
         } else {
-            format!("{:.1} pp/day", self.rate)
+            format!("{:.1}%/day", self.rate)
         }
     }
 
@@ -96,13 +96,13 @@ impl Chart {
                 continue;
             }
             let column = bucket(start, end, first.t);
-            let break_before = previous_end.is_none_or(|(previous_index, previous_time)| {
-                index != previous_index + 1 || first.t - previous_time > OFFLINE_AFTER_SECONDS
+            let break_before = previous_end.is_none_or(|previous: usize| {
+                index != previous + 1 || trace_break(device.points[previous], first)
             });
             let mut next = index + 1;
             while let Some(point) = device.points.get(next) {
                 if point.p.is_none()
-                    || point.t - device.points[next - 1].t > OFFLINE_AFTER_SECONDS
+                    || trace_break(device.points[next - 1], *point)
                     || bucket(start, end, point.t) != column
                 {
                     break;
@@ -120,7 +120,7 @@ impl Chart {
             points.extend(indices.into_iter().enumerate().filter_map(|(i, sample)| {
                 (i == 0 || indices[i - 1] != sample).then_some(group[sample])
             }));
-            previous_end = Some((next - 1, group[group.len() - 1].t));
+            previous_end = Some(next - 1);
             index = next;
         }
         let charging = device
@@ -132,7 +132,15 @@ impl Chart {
                 let end = device
                     .points
                     .get(index + 1)
-                    .map_or(point.t, |next| next.t)
+                    .map_or_else(
+                        || {
+                            device
+                                .sessions
+                                .last()
+                                .map_or(point.t, |session| session.end)
+                        },
+                        |next| next.t,
+                    )
                     .min(point.t.saturating_add(OFFLINE_AFTER_SECONDS));
                 match intervals.last_mut() {
                     Some((_, previous_end)) if *previous_end == point.t => *previous_end = end,
@@ -271,7 +279,9 @@ impl Chart {
     }
 
     pub(super) fn charging_at(&self, at: i64) -> Option<TimeRange> {
-        let index = self.charging.partition_point(|&(_, end)| end < at);
+        let index = self
+            .charging
+            .partition_point(|&(start, end)| end < at || (end == at && start != end));
         self.charging
             .get(index)
             .filter(|&&(start, _)| start <= at)
@@ -279,11 +289,102 @@ impl Chart {
     }
 }
 
+fn trace_break(left: DashboardPoint, right: DashboardPoint) -> bool {
+    left.c != right.c || right.t - left.t > OFFLINE_AFTER_SECONDS
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LevelScale {
+    low: u8,
+    high: u8,
+}
+
+impl LevelScale {
+    const FULL: Self = Self { low: 0, high: 100 };
+
+    fn fit(ui: &Ui, id: egui::Id, plot: &Plot<'_>, range: TimeRange) -> Self {
+        let mut low = 100;
+        let mut high = 0;
+        let mut include = |level: u8| {
+            low = low.min(level);
+            high = high.max(level.min(100));
+        };
+        for series in plot.series {
+            let id = id.with(("level-extents", &series.chart.identity));
+            let key = (series.chart.revision, range);
+            let cache = ui.data(|data| data.get_temp::<LevelExtents>(id));
+            let extents = cache.filter(|cached| cached.key == key).unwrap_or_else(|| {
+                let bounds = range
+                    .points(&series.device.points)
+                    .iter()
+                    .filter_map(|point| point.p)
+                    .fold(None, |bounds: Option<(u8, u8)>, level| {
+                        Some(bounds.map_or((level, level), |(low, high)| {
+                            (low.min(level), high.max(level))
+                        }))
+                    });
+                let extents = LevelExtents { key, bounds };
+                ui.data_mut(|data| data.insert_temp(id, extents));
+                extents
+            });
+            if let Some((low, high)) = extents.bounds {
+                include(low);
+                include(high);
+            }
+        }
+        for projection in plot.forecasts {
+            let fit = projection.fit;
+            let Some(end) = fit.eta() else { continue };
+            let start = if plot.show_fit { fit.start } else { fit.latest };
+            for at in [start.t.max(range.start), end.min(range.end)] {
+                if (start.t..=end).contains(&at) && (range.start..=range.end).contains(&at) {
+                    let level = f64::from(fit.latest.p.unwrap_or_default())
+                        - fit.rate * (at - fit.latest.t) as f64 / SECONDS_PER_DAY as f64;
+                    include(level.round() as u8);
+                }
+            }
+        }
+        if low > high {
+            return Self::FULL;
+        }
+        let low = low.saturating_sub(3) / 5 * 5;
+        let high = (high.saturating_add(3).div_ceil(5) * 5).min(100);
+        Self { low, high }
+    }
+
+    fn y(self, rect: Rect, level: u8) -> f32 {
+        rect.bottom()
+            - (f32::from(level.min(100)) - f32::from(self.low)) / f32::from(self.high - self.low)
+                * rect.height()
+    }
+
+    fn ticks(self) -> impl Iterator<Item = u8> {
+        let step = match self.high - self.low {
+            0..=20 => 5,
+            21..=50 => 10,
+            51..=85 => 20,
+            _ => 25,
+        };
+        (self.low..=self.high).filter(move |&level| {
+            level == self.low
+                || level == self.high
+                || (level % step == 0 && level - self.low >= 5 && self.high - level >= 5)
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LevelExtents {
+    key: (u64, TimeRange),
+    bounds: Option<(u8, u8)>,
+}
+
 #[derive(Clone, PartialEq)]
 struct TraceKey {
     revision: u64,
     range: TimeRange,
     plot: Rect,
+    scale: LevelScale,
     color: Color32,
     focused: bool,
 }
@@ -296,7 +397,7 @@ struct TraceGeometry {
 
 fn recorded_geometry(chart: &Chart, key: &TraceKey) -> Arc<[Shape]> {
     let x = |t| key.range.x(key.plot, t);
-    let y = |level: u8| key.plot.bottom() - f32::from(level.min(100)) / 100.0 * key.plot.height();
+    let y = |level| key.scale.y(key.plot, level);
     let width = if key.focused { 2.2 } else { 1.45 };
     let samples = &chart.points;
     let first = samples
@@ -309,12 +410,22 @@ fn recorded_geometry(chart: &Chart, key: &TraceKey) -> Arc<[Shape]> {
             .iter()
             .filter_map(|point| point.p.map(|level| pos2(x(point.t), y(level))))
             .collect();
-        shapes.extend(
-            path.iter()
-                .filter(|&&point| path.len() < 12 && key.plot.contains(point))
-                .map(|&point| Shape::circle_filled(point, 2.0, key.color)),
-        );
-        if path.len() > 1 {
+        let charging = segment.first().is_some_and(|point| point.c);
+        if charging || path.len() < 12 {
+            let color = if charging {
+                key.color.gamma_multiply(0.62)
+            } else {
+                key.color
+            };
+            shapes.extend(
+                path.iter()
+                    .filter(|&&point| key.plot.contains(point))
+                    .map(|&point| {
+                        Shape::circle_filled(point, if charging { 1.5 } else { 2.0 }, color)
+                    }),
+            );
+        }
+        if !charging && path.len() > 1 {
             shapes.push(Shape::line(path, Stroke::new(width, key.color)));
         }
     }
@@ -324,9 +435,45 @@ fn recorded_geometry(chart: &Chart, key: &TraceKey) -> Arc<[Shape]> {
 #[derive(Clone, Copy)]
 pub(super) struct Series<'a> {
     pub(super) index: usize,
+    pub(super) focused: bool,
     pub(super) device: &'a DashboardDevice,
     pub(super) chart: &'a Chart,
     pub(super) color: Color32,
+}
+
+impl Series<'_> {
+    pub(super) fn paint_marker(self, painter: &Painter, center: egui::Pos2, outline: Color32) {
+        let stroke = Stroke::new(1.0, outline);
+        let radius = 3.5;
+        match self.index % 3 {
+            0 => {
+                painter.circle(center, radius, self.color, stroke);
+            }
+            1 => {
+                painter.add(Shape::convex_polygon(
+                    [
+                        vec2(0.0, -radius),
+                        vec2(radius, 0.0),
+                        vec2(0.0, radius),
+                        vec2(-radius, 0.0),
+                    ]
+                    .map(|offset| center + offset)
+                    .to_vec(),
+                    self.color,
+                    stroke,
+                ));
+            }
+            _ => {
+                painter.rect(
+                    Rect::from_center_size(center, vec2(radius * 1.7, radius * 1.7)),
+                    0,
+                    self.color,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -383,7 +530,7 @@ impl TimeRange {
 
 fn timeline_rect(area: Rect, top: f32, bottom: f32) -> Rect {
     let leading = if area.width() >= 750.0 { 92.0 } else { 76.0 };
-    Rect::from_min_max(area.min + vec2(leading, top), area.max - vec2(36.0, bottom))
+    Rect::from_min_max(area.min + vec2(leading, top), area.max - vec2(16.0, bottom))
 }
 
 #[derive(Clone, Copy)]
@@ -435,7 +582,8 @@ pub(super) struct Plot<'a> {
     pub(super) focused: Series<'a>,
     pub(super) forecasts: &'a [Projection<'a>],
     pub(super) show_fit: bool,
-    pub(super) thresholds: &'a [u8],
+    pub(super) threshold: Option<u8>,
+    pub(super) fit_levels: bool,
     pub(super) show_charging: bool,
     pub(super) bridge_gaps: bool,
     pub(super) expanded: bool,
@@ -622,7 +770,12 @@ impl Plot<'_> {
         }
         let rule = Stroke::new(1.0, ui.visuals().window_stroke.color.gamma_multiply(0.72));
         let x = |time| range.x(plot, time);
-        let y = |level: u8| plot.bottom() - f32::from(level.min(100)) / 100.0 * plot.height();
+        let scale = if self.fit_levels {
+            LevelScale::fit(ui, response.id, self, *range)
+        } else {
+            LevelScale::FULL
+        };
+        let y = |level| scale.y(plot, level);
         let future = x(self.recorded_end).max(plot.left());
         if future < plot.right() && self.recorded_end < self.full.end {
             clipped.rect_filled(
@@ -655,44 +808,23 @@ impl Plot<'_> {
                 4.0,
             );
         }
-        for level in [0, 25, 50, 75, 100] {
-            painter.hline(plot.x_range(), y(level), rule);
-            painter.text(
-                pos2(plot.left() - 8.0, y(level)),
-                Align2::RIGHT_CENTER,
-                format!("{level}%"),
-                FontId::proportional(11.0),
-                label,
-            );
-        }
-        let mut levels = self.thresholds.to_vec();
-        levels.sort_unstable();
-        levels.dedup();
-        let mut previous_y = plot.bottom() + 14.0;
-        for level in levels {
-            let color = if level <= 10 {
-                Color32::from_rgb(197, 108, 114)
-            } else {
-                Color32::from_rgb(174, 127, 92)
-            };
-            dash(
-                &clipped,
-                pos2(plot.left(), y(level)),
-                pos2(plot.right(), y(level)),
-                color.gamma_multiply(0.68),
-                3.0,
-                5.0,
-            );
-            let label_y = y(level).min(previous_y - 14.0);
-            if label_y >= plot.top() {
-                painter.text(
-                    pos2(plot.right() + 4.0, label_y),
-                    Align2::LEFT_CENTER,
-                    format!("{level}%"),
-                    FontId::proportional(11.0),
-                    color,
-                );
-                previous_y = label_y;
+        if self.series.iter().any(|series| series.focused) {
+            let sessions = &self.focused.device.sessions;
+            let first = sessions.partition_point(|session| session.end <= range.start);
+            for session in sessions[first..]
+                .iter()
+                .take_while(|session| session.start < range.end)
+            {
+                if !session.online {
+                    paint_band(
+                        &clipped,
+                        plot,
+                        *range,
+                        session.start,
+                        session.end,
+                        offline_band(ui),
+                    );
+                }
             }
         }
         if self.show_charging {
@@ -702,9 +834,45 @@ impl Plot<'_> {
                     plot,
                     *range,
                     series.chart,
-                    CHARGING.gamma_multiply(0.14),
+                    super::analytics::charging_color(ui).gamma_multiply(0.22),
                 );
             }
+        }
+        for level in scale.ticks() {
+            painter.hline(plot.x_range(), y(level), rule);
+            painter.text(
+                pos2(plot.left() - 8.0, y(level)),
+                Align2::RIGHT_CENTER,
+                format!("{level}%"),
+                FontId::monospace(11.0),
+                label,
+            );
+        }
+        if let Some(level) = self
+            .threshold
+            .filter(|level| (scale.low..=scale.high).contains(level))
+        {
+            let color = super::analytics::charging_color(ui);
+            dash(
+                &clipped,
+                pos2(plot.left(), y(level)),
+                pos2(plot.right(), y(level)),
+                color.gamma_multiply(0.52),
+                3.0,
+                5.0,
+            );
+            let align = if y(level) - plot.top() < 15.0 {
+                Align2::LEFT_TOP
+            } else {
+                Align2::LEFT_BOTTOM
+            };
+            painter.text(
+                pos2(plot.left() + 5.0, y(level)),
+                align,
+                format!("Alert {level}%"),
+                FontId::proportional(11.0),
+                color,
+            );
         }
         for series in self.series {
             if self.bridge_gaps {
@@ -730,8 +898,9 @@ impl Plot<'_> {
                 revision: series.chart.revision,
                 range: *range,
                 plot,
+                scale,
                 color: series.color,
-                focused: series.device.identity == self.focused.device.identity,
+                focused: series.focused,
             };
             let id = response
                 .id
@@ -747,43 +916,48 @@ impl Plot<'_> {
                 });
             clipped.extend(geometry.shapes.iter().cloned());
         }
-        for series in self.series {
-            if let Some(point) = series.device.points.iter().rfind(|point| point.p.is_some()) {
-                if let Some(level) = point.p {
-                    let center = pos2(x(point.t), y(level));
-                    if plot.contains(center) {
-                        let markers =
-                            painter.with_clip_rect(plot.expand(4.0).intersect(ui.clip_rect()));
-                        markers.circle(
-                            center,
-                            3.7,
-                            series.color,
-                            Stroke::new(1.25, ui.visuals().window_fill),
-                        );
-                        if series.device.identity == self.focused.device.identity {
-                            let mut font = egui::TextStyle::Heading.resolve(ui.style());
-                            font.size = 12.0;
-                            let text =
-                                painter.layout_no_wrap(format!("{level}%"), font, series.color);
-                            let size = text.size() + vec2(10.0, 4.0);
-                            let left = (center.x - size.x - 7.0)
-                                .clamp(plot.left() + 2.0, plot.right() - size.x - 2.0);
-                            let top = if center.y - plot.top() >= size.y + 6.0 {
-                                center.y - size.y - 5.0
-                            } else {
-                                center.y + 6.0
-                            };
-                            let badge = Rect::from_min_size(pos2(left, top), size);
-                            clipped.rect(
-                                badge,
-                                4,
-                                ui.visuals().window_fill,
-                                Stroke::new(1.0, series.color.gamma_multiply(0.6)),
-                                egui::StrokeKind::Inside,
-                            );
-                            clipped.galley(badge.min + vec2(5.0, 2.0), text, series.color);
-                        }
-                    }
+        let markers = painter.with_clip_rect(plot.expand(4.0).intersect(ui.clip_rect()));
+        let background = ui.visuals().window_fill;
+        let mut endpoints = Vec::new();
+        for &series in self.series {
+            let points = range.points(&series.device.points);
+            if let Some((point, level)) = points.iter().rev().find_map(|p| Some((p, p.p?))) {
+                let center = pos2(x(point.t), y(level));
+                if plot.contains(center) {
+                    series.paint_marker(&markers, center, background);
+                    endpoints.push((series, center, level));
+                }
+            }
+        }
+        let mut labels = Vec::<Rect>::new();
+        for (series, center, level) in endpoints {
+            let max_width = plot.width() * 0.5;
+            if max_width < 30.0 {
+                continue;
+            }
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                format!("{} · {level}%", series.device.name),
+                FontId::proportional(11.0),
+                series.color,
+            );
+            job.wrap.max_width = max_width;
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let text = painter.layout_job(job);
+            let size = text.size() + vec2(8.0, 3.0);
+            let left = if center.x - plot.left() >= size.x + 7.0 {
+                center.x - size.x - 6.0
+            } else {
+                (center.x + 6.0).min(plot.right() - size.x)
+            };
+            for offset in [-size.y - 4.0, 5.0, -2.0 * size.y - 6.0, size.y + 7.0] {
+                let badge = Rect::from_min_size(pos2(left, center.y + offset), size);
+                if plot.contains_rect(badge) && labels.iter().all(|other| !other.intersects(badge))
+                {
+                    clipped.rect_filled(badge, 3, background);
+                    clipped.galley(badge.min + vec2(4.0, 1.5), text, series.color);
+                    labels.push(badge);
+                    break;
                 }
             }
         }
@@ -858,8 +1032,8 @@ impl Plot<'_> {
                 false,
             );
         }
-        if let Some(at) = cursor
-            .or(hovered_at)
+        if let Some(at) = hovered_at
+            .or(*cursor)
             .or(external_cursor)
             .filter(|at| (range.start..=range.end).contains(at))
         {
@@ -878,11 +1052,10 @@ impl Plot<'_> {
                 ui.set_max_width(390.0);
                 ui.label(platform::exact_date(at));
                 for series in self.series {
-                    ui.label(format!(
-                        "{} · {}",
-                        series.device.name,
-                        reading_at(*series, at)
-                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(series.color, &series.device.name);
+                        ui.label(reading_at(*series, at));
+                    });
                 }
                 for projection in self.forecasts {
                     if let Some(details) = projection.details(at, self.show_fit) {
@@ -1018,7 +1191,8 @@ impl Plot<'_> {
             }
             if self.show_charging {
                 let overlay = Rect::from_min_size(track.min, vec2(track.width(), 3.0));
-                paint_charging(&painter, overlay, range, series.chart, CHARGING);
+                let charging = super::analytics::charging_color(ui);
+                paint_charging(&painter, overlay, range, series.chart, charging);
                 let first = series
                     .chart
                     .charging
@@ -1031,7 +1205,7 @@ impl Plot<'_> {
                     let right = range.x(track, end).min(track.right());
                     if right - left >= 23.0 {
                         let center = pos2((left + right) * 0.5, track.center().y + 1.0);
-                        Icon::Bolt.paint(&painter, center, 12.0, CHARGING);
+                        Icon::Bolt.paint(&painter, center, 12.0, charging);
                     }
                 }
             }
@@ -1101,12 +1275,30 @@ impl Plot<'_> {
                     false,
                 );
             }
-            if let Some(at) = cursor
-                .or(hovered)
-                .or(previous_hover.map(|hit| hit.at))
+            if let Some(at) = hovered
                 .or(external_cursor)
+                .or(previous_hover.map(|hit| hit.at))
+                .or(*cursor)
                 .filter(|at| (range.start..=range.end).contains(at))
             {
+                if let Some(hit) = external_cursor
+                    .filter(|&external| external == at)
+                    .and_then(activity_at)
+                {
+                    let left = range.x(track, hit.interval.start).max(track.left());
+                    let right = range.x(track, hit.interval.end).min(track.right());
+                    if right > left {
+                        painter.rect_stroke(
+                            Rect::from_min_max(
+                                pos2(left, track.top()),
+                                pos2(right, track.bottom()),
+                            ),
+                            0,
+                            Stroke::new(1.0, ui.visuals().text_color()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
                 painter.vline(
                     range.x(track, at),
                     track.y_range(),
@@ -1156,15 +1348,26 @@ fn paint_charging(painter: &Painter, rect: Rect, range: TimeRange, chart: &Chart
         if start > range.end {
             break;
         }
-        let left = range.x(rect, start).max(rect.left());
-        let right = range.x(rect, end).min(rect.right());
-        if right > left {
-            painter.rect_filled(
-                Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())),
-                0,
-                color,
-            );
-        }
+        paint_band(painter, rect, range, start, end, color);
+    }
+}
+
+fn paint_band(
+    painter: &Painter,
+    rect: Rect,
+    range: TimeRange,
+    start: i64,
+    end: i64,
+    color: Color32,
+) {
+    let left = range.x(rect, start).max(rect.left());
+    let right = range.x(rect, end).min(rect.right());
+    if right > left {
+        painter.rect_filled(
+            Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())),
+            0,
+            color,
+        );
     }
 }
 
@@ -1203,6 +1406,14 @@ fn dash(
             length,
             gap,
         ));
+    }
+}
+
+pub(super) fn offline_band(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_white_alpha(14)
+    } else {
+        Color32::from_black_alpha(15)
     }
 }
 
@@ -1277,6 +1488,8 @@ mod tests {
             (1_000, Some(91), false),
             (2_000, Some(90), false),
             (3_000, Some(95), true),
+            (3_060, Some(98), true),
+            (3_120, Some(99), false),
             (4_000, Some(80), false),
             (4_100, None, false),
             (4_200, Some(79), false),
@@ -1306,7 +1519,7 @@ mod tests {
             .split(|point| point.p.is_none())
             .filter_map(|run| run.first().map(|point| point.t))
             .collect::<Vec<_>>();
-        assert_eq!(starts, [0, 1_000, 2_000, 3_000, 4_000, 4_200, 10_000_000]);
+        assert_eq!(starts, [0, 1_000, 2_000, 3_000, 3_120, 4_200, 10_000_000]);
         let bridges = chart
             .bridges
             .iter()
@@ -1315,14 +1528,38 @@ mod tests {
         assert_eq!(bridges, [(60, 1_000), (1_000, 2_000), (4_200, 10_000_000)]);
         let series = Series {
             index: 0,
+            focused: true,
             device,
             chart: &chart,
             color: Color32::WHITE,
         };
         assert_eq!(reading_at(series, 500), "No recorded reading");
+        assert_eq!(reading_at(series, 3_090), "No recorded reading");
+        assert!(chart.charging_at(3_119).is_some());
+        assert!(chart.charging_at(3_120).is_none());
         assert!(reading_at(series, 30).starts_with("Nearest:"));
         assert!(!reading_at(series, 60).starts_with("Nearest:"));
         assert!(!chart.continuous_discharge(TimeRange::ordered(60, 1_000)));
+        let plot = Plot {
+            series: &[series],
+            focused: series,
+            forecasts: &[],
+            show_fit: false,
+            threshold: Some(20),
+            fit_levels: true,
+            show_charging: true,
+            bridge_gaps: false,
+            expanded: false,
+            recorded_end: device.last_at,
+            full: TimeRange::ordered(device.first_at, device.last_at),
+        };
+        egui::__run_test_ui(|ui| {
+            let id = ui.scope_id();
+            let charging = LevelScale::fit(ui, id, &plot, TimeRange::ordered(3_000, 3_120));
+            assert_eq!((charging.low, charging.high), (90, 100));
+            let flat = LevelScale::fit(ui, id, &plot, TimeRange::ordered(4_199, 4_201));
+            assert_eq!((flat.low, flat.high), (75, 85));
+        });
     }
 
     #[test]
@@ -1401,7 +1638,7 @@ mod tests {
         assert_eq!(charge.start.t, 1800);
         assert_eq!(charge.endpoint(), 100);
         assert_eq!(charge.eta(), Some(4200));
-        assert_eq!(charge.rate_label(), "120.0 pp/hour");
+        assert_eq!(charge.rate_label(), "120.0%/hour");
     }
 
     #[test]

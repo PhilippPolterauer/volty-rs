@@ -96,7 +96,7 @@ impl Palette {
                 hover: [0x35; 3],
                 border: [0x3D; 3],
                 text: [0xF5; 3],
-                secondary: [0xB4; 3],
+                secondary: [0xC4; 3],
                 accent: [0x60, 0xCD, 0xFF],
                 on_accent: [0x18; 3],
                 destructive: [0xFF, 0x99, 0xA4],

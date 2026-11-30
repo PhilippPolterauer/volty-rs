@@ -10,7 +10,7 @@ use std::{
 
 use eframe::egui::Context;
 
-use crate::{config::BatteryColorMap, history::HistoryDeletion};
+use crate::history::HistoryDeletion;
 
 use super::manage::grouped;
 
@@ -30,7 +30,6 @@ pub(super) struct Snapshot {
     pub(super) data: DashboardData,
     pub(super) charts: Vec<Chart>,
     pub(super) thresholds: Vec<u8>,
-    pub(super) battery_colors: BatteryColorMap,
     pub(super) artifacts: Option<Result<Vec<ManagedArtifact>, String>>,
 }
 
@@ -216,7 +215,6 @@ fn load_snapshot(
         data,
         charts,
         thresholds: config.low_battery_thresholds,
-        battery_colors: config.battery_color_map,
         artifacts,
     })
 }
@@ -631,7 +629,6 @@ mod tests {
             data,
             charts: vec![],
             thresholds: vec![],
-            battery_colors: BatteryColorMap::default(),
             artifacts: None,
         };
         let mut buffer = Vec::new();
