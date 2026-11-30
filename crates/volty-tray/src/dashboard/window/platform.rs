@@ -196,14 +196,14 @@ fn signal_event(name: &str) {
     }
 }
 
-pub(super) enum Signal {
+pub(in crate::dashboard) enum Signal {
     Activate,
     Navigate(super::Page),
     Shutdown,
     Appearance(AppTheme),
 }
 
-pub(super) struct LiveUpdate(pub(super) Option<Vec<LiveDevice>>);
+pub(in crate::dashboard) struct LiveUpdate(pub(in crate::dashboard) Option<Vec<LiveDevice>>);
 
 struct Event(HANDLE);
 
@@ -240,15 +240,15 @@ impl Drop for Event {
     }
 }
 
-pub(super) struct WindowSignals {
-    pub(super) receive: mpsc::Receiver<Signal>,
+pub(in crate::dashboard) struct WindowSignals {
+    pub(in crate::dashboard) receive: mpsc::Receiver<Signal>,
     stop: Arc<Event>,
     changed: Arc<AtomicBool>,
     live: Arc<Mutex<Option<LiveUpdate>>>,
 }
 
 impl WindowSignals {
-    pub(super) fn start(ctx: Context) -> io::Result<Self> {
+    pub(in crate::dashboard) fn start(wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let activation = Event::open(crate::DASHBOARD_ACTIVATION_EVENT)?;
         let shutdown = Event::open(crate::DASHBOARD_SHUTDOWN_EVENT)?;
         let settings = Event::open(crate::DASHBOARD_SETTINGS_ACTIVATION_EVENT)?;
@@ -277,12 +277,12 @@ impl WindowSignals {
                 let update_live = || {
                     let state = live::read();
                     *thread_live.lock().unwrap() = Some(LiveUpdate(state));
-                    ctx.request_repaint();
+                    wake();
                 };
                 let update_appearance = || {
                     if let Ok(config) = AppConfig::load() {
                         let _ = send.send(Signal::Appearance(config.app_theme));
-                        ctx.request_repaint();
+                        wake();
                     }
                 };
                 update_live();
@@ -305,20 +305,20 @@ impl WindowSignals {
                         WAIT_OBJECT_0 => break,
                         result if result == WAIT_OBJECT_0 + 1 => {
                             let _ = send.send(Signal::Shutdown);
-                            ctx.request_repaint();
+                            wake();
                             break;
                         }
                         result if result == WAIT_OBJECT_0 + 2 => {
                             if send.send(Signal::Activate).is_err() {
                                 break;
                             }
-                            ctx.request_repaint();
+                            wake();
                             update_live();
                             update_appearance();
                         }
                         result if result == WAIT_OBJECT_0 + 3 => {
                             if !thread_changed.swap(true, Ordering::AcqRel) {
-                                ctx.request_repaint();
+                                wake();
                             }
                         }
                         result if result == WAIT_OBJECT_0 + 4 => update_live(),
@@ -332,7 +332,7 @@ impl WindowSignals {
                             if send.send(Signal::Navigate(page)).is_err() {
                                 break;
                             }
-                            ctx.request_repaint();
+                            wake();
                         }
                         WAIT_FAILED => {
                             eprintln!(
@@ -356,15 +356,15 @@ impl WindowSignals {
         })
     }
 
-    pub(super) fn take_change(&self) -> bool {
+    pub(in crate::dashboard) fn take_change(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)
     }
 
-    pub(super) fn take_live(&self, ctx: &Context) -> Option<LiveUpdate> {
+    pub(in crate::dashboard) fn take_live(&self, wake: impl FnOnce()) -> Option<LiveUpdate> {
         match self.live.try_lock() {
             Ok(mut live) => live.take(),
             Err(TryLockError::WouldBlock) => {
-                ctx.request_repaint();
+                wake();
                 None
             }
             Err(TryLockError::Poisoned(_)) => None,
@@ -414,11 +414,11 @@ pub(super) fn save_path(frame: &eframe::Frame) -> io::Result<Option<PathBuf>> {
     }
 }
 
-pub(super) fn date(timestamp: i64) -> String {
+pub(in crate::dashboard) fn date(timestamp: i64) -> String {
     format_date(timestamp, false)
 }
 
-pub(super) fn exact_date(timestamp: i64) -> String {
+pub(in crate::dashboard) fn exact_date(timestamp: i64) -> String {
     format_date(timestamp, true)
 }
 
@@ -446,7 +446,7 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-pub(super) fn summary_date(timestamp: i64) -> String {
+pub(in crate::dashboard) fn summary_date(timestamp: i64) -> String {
     let Some(time) = local_time(timestamp) else {
         return "—".to_owned();
     };
@@ -506,7 +506,7 @@ fn unix_time(time: &SYSTEMTIME) -> Option<i64> {
     })
 }
 
-pub(super) fn chart_ticks(start: i64, end: i64, width: f32) -> Vec<(i64, String)> {
+pub(in crate::dashboard) fn chart_ticks(start: i64, end: i64, width: f32) -> Vec<(i64, String)> {
     const HOUR: i64 = 3600;
     const DAY: i64 = 24 * HOUR;
     let Some(wall_start) = local_time(start).as_ref().and_then(unix_time) else {

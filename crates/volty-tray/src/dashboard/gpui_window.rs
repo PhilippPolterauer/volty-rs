@@ -1,0 +1,794 @@
+mod history;
+mod manage;
+mod settings;
+
+use std::{borrow::Cow, cell::RefCell, error::Error, rc::Rc, sync::Arc};
+
+use gpui::{
+    div, img, prelude::*, px, rgb, size, App, Application, Bounds, Context, Div, FontWeight, Hsla,
+    RenderImage, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea,
+    WindowOptions,
+};
+use gpui_component::{
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+    Disableable, Root, Theme, ThemeMode,
+};
+
+use crate::config::AppTheme;
+
+use super::{
+    design::Palette,
+    live::LiveDevice,
+    management::DashboardBackend,
+    window::{
+        platform::{LiveUpdate, Signal, WindowSignals},
+        worker::{Action, Confirmation, Reply, Snapshot, Worker},
+        Page, WINDOW_TITLE,
+    },
+};
+
+pub(super) struct Preview {
+    pub(super) theme: AppTheme,
+    pub(super) live: Vec<LiveDevice>,
+    pub(super) cleanup: bool,
+    pub(super) invalid_settings: bool,
+    pub(super) typography: bool,
+}
+
+pub(super) fn open(
+    backend: DashboardBackend,
+    days: u32,
+    page: Page,
+    dimensions: Option<[u32; 2]>,
+    preview: Option<Preview>,
+) -> Result<(), Box<dyn Error>> {
+    let (wake, events) = async_channel::bounded(1);
+    let wake = move || {
+        let _ = wake.try_send(());
+    };
+    let signals = backend
+        .is_local()
+        .then(|| WindowSignals::start(wake.clone()))
+        .transpose()?;
+    let theme = preview.as_ref().map_or_else(
+        || backend.config().unwrap_or_default().app_theme,
+        |fixture| fixture.theme,
+    );
+    let backend = Arc::new(backend);
+    let worker = Worker::start(wake.clone(), Arc::clone(&backend))?;
+    let settings = settings::State::new(
+        wake,
+        Arc::clone(&backend),
+        preview.as_ref().is_some_and(|p| p.invalid_settings),
+    )?;
+    let fixture_cleanup = preview.as_ref().is_some_and(|p| p.cleanup);
+    let typography = preview.as_ref().is_some_and(|p| p.typography);
+    let fixture = preview.is_some();
+    let live = preview.map(|p| p.live);
+    let mut brand = image::load_from_memory_with_format(
+        include_bytes!("../../assets/dashboard/brand.png"),
+        image::ImageFormat::Png,
+    )?
+    .into_rgba8();
+    for pixel in brand.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let brand = Arc::new(RenderImage::new(vec![image::Frame::new(brand)]));
+    let [width, height] = dimensions.unwrap_or(if typography { [700, 460] } else { [1240, 960] });
+    let open_result = Rc::new(RefCell::new(None));
+    let result = Rc::clone(&open_result);
+    Application::new().run(move |cx| {
+        gpui_component::init(cx);
+        let fonts: [&[u8]; 3] = [
+            include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+            include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+            include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+        ];
+        if let Err(error) = cx
+            .text_system()
+            .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
+        {
+            *result.borrow_mut() = Some(error);
+            cx.quit();
+            return;
+        }
+        let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    appears_transparent: true,
+                    title: Some(
+                        if fixture {
+                            "Volty GPUI Preview (Loading)"
+                        } else {
+                            WINDOW_TITLE
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(660.), px(460.))),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let view = cx.new(|cx: &mut Context<Dashboard>| {
+                    let mut dashboard = Dashboard {
+                        worker,
+                        settings,
+                        signals,
+                        live,
+                        theme,
+                        days,
+                        page,
+                        fixture,
+                        typography,
+                        fixture_cleanup,
+                        brand,
+                        show_font_license: false,
+                        snapshot: None,
+                        loading: false,
+                        refresh_pending: false,
+                        busy: false,
+                        close_after_export: false,
+                        status: None,
+                        confirmation: None,
+                        history: Default::default(),
+                        manage: Default::default(),
+                        title_ready: false,
+                    };
+                    dashboard.refresh();
+                    if page == Page::Settings {
+                        dashboard.settings.load();
+                    }
+                    dashboard.sync_theme(window, cx);
+                    cx.observe_window_appearance(window, |this, window, cx| {
+                        this.sync_theme(window, cx);
+                        cx.notify();
+                    })
+                    .detach();
+                    let weak = cx.weak_entity();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        weak.update(cx, |this, cx| this.can_close(window, cx))
+                            .unwrap_or(true)
+                    });
+                    cx.spawn_in(window, async move |weak, cx| {
+                        while events.recv().await.is_ok() {
+                            if cx
+                                .update(|window, cx| {
+                                    weak.update(cx, |this, cx| this.update(window, cx))
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    dashboard
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            },
+        );
+        if let Err(error) = opened {
+            *result.borrow_mut() = Some(error);
+            cx.quit();
+            return;
+        }
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+    if let Some(error) = open_result.take() {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+struct Dashboard {
+    brand: Arc<RenderImage>,
+    show_font_license: bool,
+    worker: Worker,
+    settings: settings::State,
+    signals: Option<WindowSignals>,
+    history: history::State,
+    manage: manage::State,
+    theme: AppTheme,
+    days: u32,
+    page: Page,
+    fixture: bool,
+    typography: bool,
+    fixture_cleanup: bool,
+    title_ready: bool,
+    live: Option<Vec<LiveDevice>>,
+    snapshot: Option<Arc<Snapshot>>,
+    loading: bool,
+    refresh_pending: bool,
+    busy: bool,
+    close_after_export: bool,
+    status: Option<Result<String, String>>,
+    confirmation: Option<Confirmation>,
+}
+
+impl Dashboard {
+    fn refresh(&mut self) {
+        if self.typography {
+            return;
+        }
+        if self.loading {
+            self.refresh_pending = true;
+        } else {
+            match self.worker.load(self.days, self.page == Page::Manage) {
+                Ok(()) => self.loading = true,
+                Err(error) => self.status = Some(Err(error.to_string())),
+            }
+        }
+    }
+
+    fn request(&mut self, action: Action) {
+        if !self.busy {
+            match self.worker.send(action) {
+                Ok(()) => {
+                    self.status = None;
+                    self.busy = true;
+                }
+                Err(error) => self.status = Some(Err(error.to_string())),
+            }
+        }
+    }
+
+    fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(signals) = &self.signals {
+            let changed = signals.take_change();
+            let live = signals.take_live(|| {});
+            let pending: Vec<_> = signals.receive.try_iter().collect();
+            if let Some(LiveUpdate(live)) = live {
+                self.live = live;
+            }
+            if changed {
+                self.refresh();
+            }
+            for signal in pending {
+                match signal {
+                    Signal::Activate => {
+                        window.activate_window();
+                        self.refresh();
+                    }
+                    Signal::Navigate(page) => {
+                        window.activate_window();
+                        self.navigate(page, window, cx);
+                        self.refresh();
+                    }
+                    Signal::Shutdown => {
+                        if self.can_close(window, cx) {
+                            window.remove_window();
+                            return;
+                        }
+                    }
+                    Signal::Appearance(theme) => {
+                        self.theme = theme;
+                        self.sync_theme(window, cx);
+                    }
+                }
+            }
+        }
+        while let Some((days, result)) = self.worker.snapshot() {
+            self.loading = false;
+            if days == self.days {
+                match result {
+                    Ok(snapshot) => {
+                        self.history.install(&snapshot.data, self.live.as_deref());
+                        self.snapshot = Some(Arc::new(snapshot));
+                    }
+                    Err(error) => self.status = Some(Err(error)),
+                }
+            }
+            if std::mem::take(&mut self.refresh_pending) {
+                self.refresh();
+            }
+        }
+        if std::mem::take(&mut self.fixture_cleanup) {
+            self.request(Action::PreviewCleanup(
+                super::management::CleanupKind::OlderThan,
+                7,
+            ));
+        }
+        while let Some(result) = self.worker.poll() {
+            self.busy = false;
+            match result {
+                Ok(Reply::Confirm(confirmation)) => self.confirmation = Some(confirmation),
+                Ok(Reply::Done(message, refresh)) => {
+                    self.status = message.map(Ok);
+                    if refresh {
+                        self.refresh();
+                    }
+                }
+                Err(failure) => {
+                    self.status = Some(Err(failure.message));
+                    if failure.refresh {
+                        self.refresh();
+                    }
+                }
+            }
+        }
+        while let Some(result) = self.worker.exported() {
+            self.history.exporting = false;
+            self.status = Some(result);
+        }
+        self.poll_settings(window, cx);
+        if !self.history.exporting
+            && std::mem::take(&mut self.close_after_export)
+            && self.can_close(window, cx)
+        {
+            window.remove_window();
+        }
+        cx.notify();
+    }
+
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == page || !self.intercept_settings(page, window, cx) {
+            return;
+        }
+        self.set_page(page);
+        self.sync_theme(window, cx);
+        cx.notify();
+    }
+
+    fn set_page(&mut self, page: Page) {
+        self.page = page;
+        match page {
+            Page::Manage => self.refresh(),
+            Page::Settings => self.settings.load(),
+            _ => {}
+        }
+    }
+
+    fn sync_theme(&self, window: &mut Window, cx: &mut App) {
+        let dark = self.dark(window);
+        Theme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
+        let palette = Colors::new(dark);
+        let theme = Theme::global_mut(cx);
+        theme.colors.primary = palette.accent;
+        theme.colors.switch = palette.border;
+        theme.colors.switch_thumb = if dark {
+            palette.canvas
+        } else {
+            palette.surface
+        };
+    }
+
+    fn dark(&self, window: &Window) -> bool {
+        let theme = if self.page == Page::Settings {
+            self.settings.theme().unwrap_or(self.theme)
+        } else {
+            self.theme
+        };
+        match theme {
+            AppTheme::Light => false,
+            AppTheme::Dark => true,
+            AppTheme::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        }
+    }
+}
+
+impl Render for Dashboard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Colors::new(self.dark(window));
+        if self.fixture
+            && !self.title_ready
+            && (self.typography || self.snapshot.is_some() || self.status.is_some())
+            && (self.page != Page::Settings || self.settings.ready())
+            && !self.busy
+        {
+            self.title_ready = true;
+            let page = if self.typography {
+                "Typography"
+            } else {
+                match self.page {
+                    Page::Settings => "Settings",
+                    Page::About => "About",
+                    _ => "Dashboard",
+                }
+            };
+            window.set_window_title(&format!("Volty GPUI Preview — {page}"));
+        }
+        let root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(palette.canvas)
+            .text_color(palette.text)
+            .font_family("Inter")
+            .text_size(px(14.));
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .pl_2()
+            .border_b_1()
+            .border_color(palette.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_2()
+                    .pr_3()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(21.))
+                    .child(img(self.brand.clone()).size(px(18.)))
+                    .child("Volty"),
+            )
+            .when(!self.typography, |header| {
+                header.children(
+                    [
+                        (Page::History, "Battery history"),
+                        (Page::Manage, "Manage data"),
+                        (Page::Settings, "Settings"),
+                        (Page::About, "About"),
+                    ]
+                    .into_iter()
+                    .map(|(page, label)| {
+                        let active = self.page == page;
+                        div()
+                            .id(label)
+                            .group("navigation-tab")
+                            .relative()
+                            .py_2()
+                            .child(
+                                Button::new(label)
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .hover(palette.surface)
+                                            .active(palette.raised),
+                                    )
+                                    .border_0()
+                                    .h(px(32.))
+                                    .px_3()
+                                    .child(
+                                        div()
+                                            .id("label")
+                                            .group_hover("navigation-tab", |label| {
+                                                label.text_color(palette.text)
+                                            })
+                                            .text_size(px(13.))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                palette.text
+                                            } else {
+                                                palette.muted
+                                            })
+                                            .child(label),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.navigate(page, window, cx);
+                                    })),
+                            )
+                            .when(active, |tab| {
+                                tab.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_1()
+                                        .right_1()
+                                        .h(px(2.))
+                                        .rounded_full()
+                                        .bg(palette.accent),
+                                )
+                            })
+                    }),
+                )
+            })
+            .h(px(49.))
+            .child(
+                div()
+                    .id("title-bar-drag")
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .children(
+                [
+                    ("minimize", "\u{e921}", WindowControlArea::Min),
+                    if window.is_maximized() {
+                        ("restore", "\u{e923}", WindowControlArea::Max)
+                    } else {
+                        ("maximize", "\u{e922}", WindowControlArea::Max)
+                    },
+                    ("close", "\u{e8bb}", WindowControlArea::Close),
+                ]
+                .map(|(id, glyph, area)| window_control(id, glyph, area, palette)),
+            );
+        if self.typography {
+            return root.child(header).child(typography(palette));
+        }
+        let content = match self.page {
+            Page::History => self.history_page(palette, window, cx),
+            Page::Manage => self.manage_page(palette, window, cx),
+            Page::Settings => self.settings_page(palette, window, cx),
+            Page::About => about(palette, self.brand.clone(), self.show_font_license, cx),
+        };
+        root.child(header)
+            .when_some(self.status.as_ref(), |root, status| {
+                root.child(
+                    div()
+                        .px_4()
+                        .py_1()
+                        .text_color(if status.is_err() {
+                            palette.danger
+                        } else {
+                            palette.muted
+                        })
+                        .child(status.as_ref().unwrap_or_else(|error| error).clone()),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(content))
+            .when(self.confirmation.is_some(), |root| {
+                root.child(self.confirmation_view(palette, cx))
+            })
+    }
+}
+
+fn window_control(
+    id: &'static str,
+    glyph: &'static str,
+    area: WindowControlArea,
+    palette: Colors,
+) -> impl IntoElement {
+    let close = area == WindowControlArea::Close;
+    div()
+        .id(id)
+        .window_control_area(area)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(46.))
+        .h_full()
+        .font_family("Segoe MDL2 Assets")
+        .text_size(px(10.))
+        .hover(move |style| {
+            if close {
+                style.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff))
+            } else {
+                style.bg(palette.raised)
+            }
+        })
+        .child(glyph)
+}
+
+#[derive(Clone, Copy)]
+struct Colors {
+    canvas: Hsla,
+    surface: Hsla,
+    raised: Hsla,
+    border: Hsla,
+    text: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    danger: Hsla,
+    dark: bool,
+}
+
+impl Colors {
+    fn new(dark: bool) -> Self {
+        let p = Palette::standard(dark);
+        let color = |[r, g, b]: [u8; 3]| rgb(u32::from_be_bytes([0, r, g, b])).into();
+        let (canvas, surface, raised, border, text, muted, accent) = if dark {
+            (
+                [22, 27, 36],
+                [30, 37, 48],
+                [37, 48, 60],
+                [48, 59, 72],
+                [237, 242, 248],
+                [170, 184, 200],
+                [73, 198, 228],
+            )
+        } else {
+            (
+                p.canvas,
+                p.surface,
+                p.raised,
+                p.border,
+                p.text,
+                p.secondary,
+                p.accent,
+            )
+        };
+        Self {
+            canvas: color(canvas),
+            surface: color(surface),
+            raised: color(raised),
+            border: color(border),
+            text: color(text),
+            muted: color(muted),
+            accent: color(accent),
+            danger: color(p.destructive),
+            dark,
+        }
+    }
+}
+
+fn button(
+    id: impl Into<gpui::SharedString>,
+    label: impl Into<gpui::SharedString>,
+    p: Colors,
+    selected: bool,
+    enabled: bool,
+) -> Button {
+    Button::new(id.into())
+        .disabled(!enabled)
+        .px_3()
+        .h(px(32.))
+        .rounded_md()
+        .border_1()
+        .border_color(if selected && enabled {
+            p.accent
+        } else {
+            p.border
+        })
+        .bg(p.raised)
+        .text_color(if enabled {
+            p.text
+        } else {
+            p.muted.opacity(0.55)
+        })
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.into()),
+        )
+}
+
+fn segmented(p: Colors) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .p_0p5()
+        .rounded_md()
+        .bg(p.canvas)
+        .border_1()
+        .border_color(p.border)
+}
+
+fn segment(
+    id: impl Into<gpui::SharedString>,
+    label: impl Into<gpui::SharedString>,
+    p: Colors,
+    selected: bool,
+    enabled: bool,
+) -> Button {
+    button(id, label, p, selected, enabled)
+        .border_0()
+        .h(px(27.))
+        .px_2()
+        .bg(if selected { p.raised } else { p.canvas })
+        .when(selected && enabled, |button| button.text_color(p.accent))
+}
+
+fn left_accent(p: Colors, color: Hsla, active: bool) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_1()
+        .bottom_1()
+        .w(px(3.))
+        .rounded_full()
+        .bg(if active { color } else { p.surface.opacity(0.) })
+}
+
+fn panel(p: Colors) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.border.opacity(0.6))
+        .rounded_lg()
+}
+
+fn heading(label: impl Into<gpui::SharedString>, size: f32) -> Div {
+    div()
+        .text_size(px(size))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
+}
+
+fn caption(label: impl Into<gpui::SharedString>, p: Colors) -> Div {
+    div()
+        .text_size(px(13.))
+        .text_color(p.muted)
+        .child(label.into())
+}
+
+fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Dashboard>) -> Div {
+    div().size_full().flex().justify_center().p_6().child(
+        div().max_w(px(660.)).w_full().min_h_0().flex().flex_col().gap_3()
+            .child(panel(p).p_4()
+                .child(div().flex().items_center().gap_3()
+                    .child(img(brand).size(px(40.)))
+                    .child(div().child(heading("Volty", 27.))
+                        .child(caption(concat!("Version ", env!("CARGO_PKG_VERSION")), p))))
+                .child("Volty monitors the battery level of supported devices from the Windows system tray.")
+                .child(div().flex().child(button("github", "Star on GitHub", p, false, true)
+                    .on_click(|_, _, cx| cx.open_url("https://github.com/PhilippPolterauer/volty-rs")))))
+            .child(panel(p).min_h_0().items_start()
+                .child(button("font-license-toggle", if license { "▾ Inter font license" } else { "▸ Inter font license" }, p, false, true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_font_license = !this.show_font_license;
+                        cx.notify();
+                    })))
+                .when(license, |panel| panel.child(div().id("font-license").min_h_0().overflow_y_scroll()
+                    .child(caption(include_str!("../../assets/fonts/Inter-OFL.txt"), p))))),
+    )
+}
+
+fn typography(p: Colors) -> Div {
+    div()
+        .p_6()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(heading("Small text", 22.))
+        .child(div().flex().gap_6().children([12., 13.].map(|size| {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(heading(format!("{size:.0} pt"), 16.))
+                .children(
+                    [
+                        ("Regular", FontWeight::NORMAL),
+                        ("Medium", FontWeight::MEDIUM),
+                    ]
+                    .map(|(label, weight)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(heading(label, 14.))
+                            .children(
+                                [
+                                    "100%     75%     50%     25%     0%",
+                                    "23 Nov     24 Nov     25 Nov",
+                                    "Studio headset · 65% · Online",
+                                    "At cursor · 2026-11-25 14:36:06",
+                                ]
+                                .map(|sample| {
+                                    div()
+                                        .text_color(p.muted)
+                                        .text_size(px(size))
+                                        .font_weight(weight)
+                                        .child(sample)
+                                }),
+                            )
+                    }),
+                )
+        })))
+}

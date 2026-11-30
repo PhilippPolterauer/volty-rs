@@ -1155,7 +1155,7 @@ impl HistoryView {
                 });
             });
             // Keep the table anchored as the cursor moves between devices and intervals.
-            let detail_height = 30.0;
+            let detail_height = 34.0;
             ScrollArea::vertical()
                 .id_salt("time-inspector")
                 .max_height(detail_height)
@@ -1237,7 +1237,7 @@ impl HistoryView {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(heading("Readings", 13.0));
                             row_badge = Some(ui.painter().add(egui::Shape::Noop));
-                            let count_rect = ui.allocate_space(vec2(66.0, 24.0)).1;
+                            let count_rect = ui.allocate_space(vec2(84.0, 24.0)).1;
                             ComboBox::from_id_salt("analytics-readings-filter")
                                 .width(110.0)
                                 .selected_text(filter.label())
@@ -1340,7 +1340,7 @@ impl HistoryView {
                 if let Some(index) = row_badge {
                     let galley = painter.layout_no_wrap(
                         format!("{} rows", slice.len()),
-                        egui::FontId::proportional(METADATA_SIZE),
+                        medium(METADATA_SIZE),
                         ui.visuals().weak_text_color(),
                     );
                     let rect = Rect::from_min_size(
@@ -1750,10 +1750,10 @@ fn interval_details(series: Series<'_>, interval: TimeRange, dragging: bool) -> 
     result
 }
 
-pub(super) struct Export {
-    pub(super) rows: Arc<Vec<Reading>>,
-    pub(super) range: Range<usize>,
-    pub(super) oldest_first: bool,
+pub(in crate::dashboard) struct Export {
+    pub(in crate::dashboard) rows: Arc<Vec<Reading>>,
+    pub(in crate::dashboard) range: Range<usize>,
+    pub(in crate::dashboard) oldest_first: bool,
 }
 
 pub(super) fn table_row(ui: &Ui, rect: Rect, highlighted: bool) {
@@ -1898,7 +1898,7 @@ fn forecast_expiry(fit: Forecast) -> Option<i64> {
     )
 }
 
-fn forecast_available(fit: Forecast, now: i64) -> bool {
+pub(in crate::dashboard) fn forecast_available(fit: Forecast, now: i64) -> bool {
     fit.latest.t <= now && forecast_expiry(fit).is_some_and(|expiry| expiry > now)
 }
 

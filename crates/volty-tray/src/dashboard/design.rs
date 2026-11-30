@@ -26,7 +26,7 @@ pub(super) const GAP: i32 = 8;
 
 pub(super) const BODY_SIZE: f32 = 14.0;
 pub(super) const DESCRIPTION_SIZE: f32 = 13.0;
-pub(super) const METADATA_SIZE: f32 = 12.0;
+pub(super) const METADATA_SIZE: f32 = 13.0;
 const MEDIUM: &str = "Inter Medium";
 const SEMIBOLD: &str = "Inter SemiBold";
 
@@ -77,7 +77,7 @@ pub(super) fn install_typography(ctx: &egui::Context) {
             (TextStyle::Body, FontId::proportional(BODY_SIZE)),
             (TextStyle::Button, medium(BODY_SIZE)),
             (TextStyle::Heading, semibold(18.0)),
-            (TextStyle::Small, FontId::proportional(METADATA_SIZE)),
+            (TextStyle::Small, medium(METADATA_SIZE)),
             (TextStyle::Monospace, FontId::monospace(BODY_SIZE)),
         ] {
             style.text_styles.insert(text_style, font);
@@ -108,9 +108,7 @@ pub(super) fn description(text: impl Into<String>) -> RichText {
 }
 
 pub(super) fn metadata(text: impl Into<String>) -> RichText {
-    RichText::new(text)
-        .font(FontId::proportional(METADATA_SIZE))
-        .weak()
+    RichText::new(text).font(medium(METADATA_SIZE)).weak()
 }
 
 pub(super) fn animation_seconds() -> f32 {

@@ -1,0 +1,885 @@
+use std::sync::Arc;
+
+use gpui::{
+    canvas, div, fill, font, point, prelude::*, px, quad, rgb, rgba, size, Bounds, ContentMask,
+    Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
+};
+
+use crate::dashboard::{
+    model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS},
+    window::chart::nearest,
+};
+
+use super::{
+    forecast_available, platform, series_color, ChartViewport, Colors, Dashboard, Snapshot,
+    TimeRange,
+};
+
+impl Dashboard {
+    pub(super) fn plot_element(
+        &self,
+        snapshot: &Arc<Snapshot>,
+        visible: &[usize],
+        viewport: ChartViewport,
+        p: Colors,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let ChartViewport { full, range, now } = viewport;
+        let state = &self.history;
+        let plot = Plot {
+            snapshot: Arc::clone(snapshot),
+            visible: visible
+                .iter()
+                .map(|&i| {
+                    (
+                        i,
+                        series_color(state.color_slot(&snapshot.data.devices[i].identity), p.dark),
+                    )
+                })
+                .collect(),
+            range,
+            now,
+            colors: p,
+            focused: state.focused.clone(),
+            selection: state.selection,
+            cursor: state.hovered,
+            markers: !state.hide_markers,
+            cadence: state.cadence.clone(),
+            forecasts: if state.forecast_enabled {
+                state.forecasts
+            } else {
+                [false; 3]
+            },
+            charging: !state.hide_charging,
+            thresholds: !state.hide_thresholds,
+            bridge_gaps: state.bridge_gaps,
+        };
+        let bounds = state.plot.clone();
+        let height = f32::from(window.viewport_size().height);
+        let graph = if state.expanded {
+            (height - 160.).max(360.)
+        } else {
+            (height * 0.44).max(175.)
+        };
+        let activity = if visible.is_empty() {
+            0.
+        } else {
+            41. + visible.len() as f32 * 21.
+        };
+        let being_selected = state.selecting;
+        div()
+            .id("history-plot")
+            .flex_none()
+            .w_full()
+            .h(px(graph + activity))
+            .when(being_selected, |view| view.cursor_crosshair())
+            .child(
+                canvas(
+                    move |area, _, _| {
+                        let graph = Bounds {
+                            origin: area.origin + point(px(122.), px(7.)),
+                            size: size((area.size.width - px(184.)).max(px(1.)), px(graph - 31.)),
+                        };
+                        bounds.set(graph);
+                        graph
+                    },
+                    move |area, graph, window, cx| plot.paint(area, graph, window, cx),
+                )
+                .size_full(),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    let bounds = this.history.plot.get();
+                    let at = (event.position.x >= bounds.left()
+                        && event.position.x <= bounds.right())
+                    .then(|| time_at(range, bounds, event.position.x));
+                    if let Some(start) = this.history.drag_start.filter(|_| event.dragging()) {
+                        let end = time_at(range, bounds, event.position.x).min(
+                            this.snapshot
+                                .as_ref()
+                                .map_or(i64::MAX, |snapshot| snapshot.data.generated_at),
+                        );
+                        this.history.selection = (start != end).then_some(TimeRange {
+                            start: start.min(end),
+                            end: start.max(end),
+                        });
+                    }
+                    if this.history.hovered != at || this.history.drag_start.is_some() {
+                        this.history.hovered = at;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && this.history.hovered.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let bounds = this.history.plot.get();
+                    if event.position.x < bounds.left() || event.position.x > bounds.right() {
+                        return;
+                    }
+                    let at = time_at(range, bounds, event.position.x);
+                    if this.history.selecting && bounds.contains(&event.position) {
+                        this.history.drag_start = Some(
+                            at.min(
+                                this.snapshot
+                                    .as_ref()
+                                    .map_or(i64::MAX, |snapshot| snapshot.data.generated_at),
+                            ),
+                        );
+                        this.history.selection = None;
+                        this.history.interval_readings = false;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.history.drag_start = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.history.drag_start = None;
+                    cx.notify();
+                }),
+            )
+            .on_scroll_wheel(
+                cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                    let pan = event.modifiers.shift;
+                    if !pan && !event.modifiers.control && !event.modifiers.platform {
+                        return;
+                    }
+                    let bounds = this.history.plot.get();
+                    let delta = event.delta.pixel_delta(px(24.));
+                    let scroll = f32::from(delta.y + delta.x);
+                    let at = time_at(range, bounds, event.position.x);
+                    this.history.zoom = Some(range.zoom(full, at, scroll, pan));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+}
+
+struct Plot {
+    snapshot: Arc<Snapshot>,
+    visible: Vec<(usize, Hsla)>,
+    range: TimeRange,
+    now: i64,
+    colors: Colors,
+    focused: Option<String>,
+    selection: Option<TimeRange>,
+    cursor: Option<i64>,
+    markers: bool,
+    cadence: Vec<Option<i64>>,
+    forecasts: [bool; 3],
+    charging: bool,
+    thresholds: bool,
+    bridge_gaps: bool,
+}
+
+impl Plot {
+    fn paint(
+        &self,
+        area: Bounds<Pixels>,
+        graph: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let x = |at: i64| {
+            graph.left()
+                + graph.size.width
+                    * ((at - self.range.start) as f64 / (self.range.end - self.range.start) as f64)
+                        as f32
+        };
+        let y = |level: u8| graph.bottom() - graph.size.height * (f32::from(level) / 100.);
+        let p = self.colors;
+        for level in [0, 25, 50, 75, 100] {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(graph.left(), y(level)),
+                    size(graph.size.width, px(1.)),
+                ),
+                p.muted.opacity(0.14),
+            ));
+            text_at(
+                format!("{level}%"),
+                point(graph.left() - px(8.), y(level) - px(8.)),
+                1.,
+                p.muted,
+                window,
+                cx,
+            );
+        }
+        for (at, label) in platform::chart_ticks(
+            self.range.start,
+            self.range.end,
+            f32::from(graph.size.width),
+        ) {
+            text_at(
+                label,
+                point(x(at), graph.bottom() + px(5.)),
+                0.5,
+                p.muted,
+                window,
+                cx,
+            );
+        }
+        if self.thresholds {
+            let mut previous = graph.bottom() + px(16.);
+            let mut levels = self.snapshot.thresholds.clone();
+            levels.sort_unstable();
+            levels.dedup();
+            for level in levels {
+                let color: Hsla = if p.dark {
+                    rgb(if level <= 10 { 0xdd858a } else { 0xd2a37b }).into()
+                } else {
+                    rgb(if level <= 10 { 0x9e2f39 } else { 0x805621 }).into()
+                };
+                let label_y = y(level).min(previous - px(16.));
+                if label_y >= graph.top() {
+                    text_at(
+                        format!("{level}%"),
+                        point(graph.right() + px(34.), label_y - px(8.)),
+                        0.,
+                        p.muted,
+                        window,
+                        cx,
+                    );
+                    previous = label_y;
+                }
+                dashed_horizontal(
+                    window,
+                    graph.left(),
+                    graph.right(),
+                    y(level),
+                    color.opacity(0.36),
+                );
+            }
+        }
+        window.with_content_mask(Some(ContentMask { bounds: graph }), |window| {
+            let focus = self.focused.as_deref();
+            let recorded_end = self.snapshot.data.generated_at;
+            if recorded_end < self.range.end {
+                span(
+                    window,
+                    graph,
+                    x(recorded_end),
+                    graph.right(),
+                    p.raised.opacity(0.7),
+                );
+            }
+            if let Some(index) = self
+                .visible
+                .iter()
+                .map(|&(index, _)| index)
+                .find(|&i| Some(self.snapshot.data.devices[i].identity.as_str()) == focus)
+                .filter(|_| self.charging)
+            {
+                for &(start, end) in &self.snapshot.charts[index].charging {
+                    span(window, graph, x(start), x(end), rgba(0xd2bd4826).into());
+                }
+            }
+            if let Some(selection) = self.selection {
+                span(
+                    window,
+                    graph,
+                    x(selection.start),
+                    x(selection.end),
+                    p.accent.opacity(0.22),
+                );
+            }
+            for &(i, color) in &self.visible {
+                let chart = &self.snapshot.charts[i];
+                let device = &self.snapshot.data.devices[i];
+                let focused = Some(device.identity.as_str()) == focus;
+                let ink = color.opacity(if focused { 1. } else { 0.62 });
+                let first = device
+                    .points
+                    .partition_point(|p| p.t < self.range.start)
+                    .saturating_sub(1);
+                let end = (device.points.partition_point(|p| p.t <= self.range.end) + 1)
+                    .min(device.points.len());
+                let samples = &device.points[first..end];
+                let cadence = self.cadence[i];
+                let mut path = PathBuilder::stroke(px(if focused { 2.3 } else { 1.3 }));
+                let mut drawing = false;
+                for pair in samples.windows(2) {
+                    let [a, b] = [pair[0], pair[1]];
+                    match connection(device, a, b, cadence) {
+                        Connection::Observed => {
+                            if !drawing {
+                                path.move_to(point(x(a.t), y(a.p.unwrap())));
+                            }
+                            path.line_to(point(x(b.t), y(b.p.unwrap())));
+                            drawing = true;
+                        }
+                        Connection::ShortGap if self.bridge_gaps => {
+                            dashed_line(
+                                window,
+                                point(x(a.t), y(a.p.unwrap())),
+                                point(x(b.t), y(b.p.unwrap())),
+                                ink.opacity(0.38),
+                                1.,
+                                5.,
+                            );
+                            drawing = false;
+                        }
+                        _ => drawing = false,
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ink);
+                }
+                if self.markers {
+                    let mut last_marker = graph.left() - px(5.);
+                    for sample in samples {
+                        if let Some(level) = sample.p {
+                            let sample_x = x(sample.t);
+                            if sample_x - last_marker >= px(5.) {
+                                dot(
+                                    window,
+                                    point(sample_x, y(level)),
+                                    if focused { 1.35 } else { 1. },
+                                    ink,
+                                );
+                                last_marker = sample_x;
+                            }
+                        }
+                    }
+                }
+                for fit in chart
+                    .forecasts
+                    .into_iter()
+                    .zip(self.forecasts)
+                    .filter_map(|(fit, on)| fit.filter(|f| on && forecast_available(*f, self.now)))
+                {
+                    if let (Some(at), Some(level)) = (fit.eta(), fit.latest.p) {
+                        dashed_line(
+                            window,
+                            point(x(fit.latest.t), y(level)),
+                            point(x(at), y(fit.endpoint())),
+                            ink.opacity(0.72),
+                            5.,
+                            9.,
+                        );
+                    }
+                }
+            }
+        });
+        let mut labels: Vec<(Pixels, Pixels)> = Vec::new();
+        for &(i, color) in &self.visible {
+            let device = &self.snapshot.data.devices[i];
+            let last = device
+                .points
+                .partition_point(|sample| sample.t <= self.range.end);
+            let Some(sample) = device.points[..last]
+                .iter()
+                .rev()
+                .find(|sample| sample.p.is_some())
+            else {
+                continue;
+            };
+            if !(self.range.start..=self.range.end).contains(&sample.t) {
+                continue;
+            }
+            let level = sample.p.unwrap();
+            let center = point(x(sample.t), y(level));
+            dot(window, center, 2.7, color);
+            let label_x = center.x + px(6.);
+            let label_y = [0., -16., 16., -32., 32.]
+                .into_iter()
+                .map(|offset| center.y - px(8.) + px(offset))
+                .find(|at| {
+                    *at >= graph.top() - px(8.)
+                        && *at <= graph.bottom() - px(5.)
+                        && labels.iter().all(|&(x, y)| {
+                            (x - label_x).abs() >= px(38.) || (y - *at).abs() >= px(15.)
+                        })
+                });
+            if let Some(label_y) = label_y {
+                labels.push((label_x, label_y));
+                text_at(
+                    format!("{level}%"),
+                    point(label_x, label_y),
+                    0.,
+                    color,
+                    window,
+                    cx,
+                );
+            }
+        }
+        let activity_y = graph.bottom() + px(38.);
+        let charging_color = rgb(if p.dark { 0xe1b85a } else { 0xa66c12 }).into();
+        let offline_color = rgb(if p.dark { 0x536579 } else { 0x8a98a7 }).into();
+        let online_color = p.accent;
+        if !self.visible.is_empty() {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(area.left(), activity_y - px(9.)),
+                    size(area.size.width, px(1.)),
+                ),
+                p.border,
+            ));
+
+            text_at(
+                "Device activity".into(),
+                point(area.left(), activity_y),
+                0.,
+                p.text,
+                window,
+                cx,
+            );
+            let mut left = graph.right() - px(292.);
+            for (label, color, width) in [
+                ("Online", online_color, 68.),
+                ("Charging", charging_color, 80.),
+                ("Offline", offline_color, 66.),
+                ("Unknown", p.canvas, 78.),
+            ] {
+                let origin = point(left, activity_y + px(3.));
+                window.paint_quad(fill(Bounds::new(origin, size(px(11.), px(11.))), p.border));
+                window.paint_quad(fill(
+                    Bounds::new(origin + point(px(1.), px(1.)), size(px(9.), px(9.))),
+                    color,
+                ));
+                text_at(
+                    label.into(),
+                    point(left + px(16.), activity_y),
+                    0.,
+                    p.muted,
+                    window,
+                    cx,
+                );
+                left += px(width);
+            }
+        }
+        for (row, &(i, color)) in self.visible.iter().enumerate() {
+            let device = &self.snapshot.data.devices[i];
+            let top = activity_y + px(22. + row as f32 * 21.);
+            let track = Bounds::new(
+                point(graph.left(), top + px(2.)),
+                size(graph.size.width, px(15.)),
+            );
+            let name_bounds = Bounds::new(
+                point(area.left() + px(12.), top),
+                size(graph.left() - area.left() - px(17.), px(19.)),
+            );
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: name_bounds,
+                }),
+                |window| {
+                    text_at(
+                        device.name.clone(),
+                        name_bounds.origin,
+                        0.,
+                        p.muted,
+                        window,
+                        cx,
+                    );
+                },
+            );
+            dot(window, point(area.left() + px(4.), top + px(9.)), 3., color);
+            window.paint_quad(fill(track, p.canvas));
+            for session in &device.sessions {
+                let fill = if session.online {
+                    online_color
+                } else {
+                    offline_color
+                };
+                span(window, track, x(session.start), x(session.end), fill);
+            }
+            for &(start, end) in &self.snapshot.charts[i].charging {
+                span(window, track, x(start), x(end), charging_color);
+            }
+        }
+        if let Some(at) = self
+            .cursor
+            .filter(|at| (self.range.start..=self.range.end).contains(at))
+        {
+            let cursor_x = x(at);
+            let bottom = if self.visible.is_empty() {
+                graph.bottom()
+            } else {
+                activity_y + px(22. + self.visible.len() as f32 * 21.)
+            };
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(cursor_x, graph.top()),
+                    size(px(1.), bottom - graph.top()),
+                ),
+                p.text.opacity(0.42),
+            ));
+            let width = px(355.).min(graph.size.width);
+            let left = if cursor_x + width + px(12.) <= graph.right() {
+                cursor_x + px(12.)
+            } else {
+                (cursor_x - width - px(10.)).max(graph.left())
+            };
+            let max_rows = ((f32::from(graph.size.height) - 60.) / 21.).max(1.) as usize;
+            let count = self.visible.len().min(max_rows);
+            let hidden = self.visible.len() - count;
+            let height = 34. + (count + usize::from(hidden > 0)) as f32 * 21.;
+            let top = graph.top() + px(9.);
+            let readings: Vec<_> = self
+                .visible
+                .iter()
+                .take(count)
+                .map(|&(i, color)| {
+                    let device = &self.snapshot.data.devices[i];
+                    let (sample, value) = inspection(device, at, self.cadence[i]);
+                    if let Some(sample) = sample
+                        .filter(|sample| (self.range.start..=self.range.end).contains(&sample.t))
+                    {
+                        let center = point(x(sample.t), y(sample.p.unwrap()));
+                        dot(window, center, 4., p.canvas);
+                        dot(window, center, 2.9, color);
+                    }
+                    (&device.name, color, value)
+                })
+                .collect();
+            window.paint_quad(quad(
+                Bounds::new(point(left, top), size(width, px(height))),
+                px(6.),
+                p.canvas,
+                px(1.),
+                p.border,
+                gpui::BorderStyle::Solid,
+            ));
+            text_at(
+                platform::exact_date(at),
+                point(left + px(10.), top + px(8.)),
+                0.,
+                p.text,
+                window,
+                cx,
+            );
+            for (row, (device, color, value)) in readings.into_iter().enumerate() {
+                let row_y = top + px(30. + row as f32 * 21.);
+                dot(window, point(left + px(12.), row_y + px(8.)), 2.5, color);
+                let name = Bounds::new(
+                    point(left + px(21.), row_y),
+                    size((width - px(174.)).max(px(65.)), px(18.)),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: name }), |window| {
+                    text_at(device.clone(), name.origin, 0., p.text, window, cx);
+                });
+                text_at(
+                    value,
+                    point(left + width - px(10.), row_y),
+                    1.,
+                    p.muted,
+                    window,
+                    cx,
+                );
+            }
+            if hidden > 0 {
+                text_at(
+                    format!("+{hidden} more devices"),
+                    point(left + px(10.), top + px(30. + count as f32 * 21.)),
+                    0.,
+                    p.muted,
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn sampling_cadence(points: &[DashboardPoint]) -> Option<i64> {
+    let mut intervals: Vec<_> = points
+        .windows(2)
+        .rev()
+        .filter_map(|pair| {
+            let delta = pair[1].t.saturating_sub(pair[0].t);
+            (pair[0].p.is_some()
+                && pair[1].p.is_some()
+                && (1..=OFFLINE_AFTER_SECONDS).contains(&delta))
+            .then_some(delta)
+        })
+        .take(128)
+        .collect();
+    if intervals.len() < 3 {
+        return None;
+    }
+    let middle = intervals.len() / 2;
+    Some(*intervals.select_nth_unstable(middle).1)
+}
+
+#[derive(PartialEq, Eq)]
+enum Connection {
+    Observed,
+    ShortGap,
+    None,
+}
+
+fn online_at(device: &DashboardDevice, start: i64, end: i64) -> bool {
+    let i = device
+        .sessions
+        .partition_point(|session| session.end <= start);
+    device
+        .sessions
+        .get(i)
+        .is_some_and(|session| session.online && session.start <= start && end <= session.end)
+}
+
+fn connection(
+    device: &DashboardDevice,
+    a: DashboardPoint,
+    b: DashboardPoint,
+    cadence: Option<i64>,
+) -> Connection {
+    let delta = b.t.saturating_sub(a.t);
+    if a.p.is_none()
+        || b.p.is_none()
+        || delta > OFFLINE_AFTER_SECONDS
+        || !online_at(device, a.t, b.t)
+    {
+        return Connection::None;
+    }
+    match cadence {
+        Some(cadence) if delta > cadence * 3 / 2 => {
+            if delta <= cadence * 3 && a.c == b.c {
+                Connection::ShortGap
+            } else {
+                Connection::None
+            }
+        }
+        _ => Connection::Observed,
+    }
+}
+
+fn inspection(
+    device: &DashboardDevice,
+    at: i64,
+    cadence: Option<i64>,
+) -> (Option<DashboardPoint>, String) {
+    let tolerance = (cadence.unwrap_or(120) / 2).min(OFFLINE_AFTER_SECONDS / 2) as u64;
+    if let Some(sample) =
+        nearest(&device.points, at).filter(|sample| sample.t.abs_diff(at) <= tolerance)
+    {
+        if let Some(value) = sample
+            .p
+            .filter(|_| sample.t == at || online_at(device, at.min(sample.t), at.max(sample.t)))
+        {
+            return (Some(sample), format!("{value}%"));
+        }
+        if sample.p.is_none() {
+            return (None, "Unknown level".into());
+        }
+    }
+    let prior = device.points.partition_point(|sample| sample.t <= at);
+    match prior.checked_sub(1).map(|i| device.points[i]) {
+        Some(sample) if sample.p.is_some() => (
+            None,
+            format!(
+                "{}% · Stale ({})",
+                sample.p.unwrap(),
+                platform::summary_date(sample.t)
+            ),
+        ),
+        _ => (None, "No reading".into()),
+    }
+}
+
+fn time_at(range: TimeRange, bounds: Bounds<Pixels>, x: Pixels) -> i64 {
+    let ratio = ((x - bounds.left()).to_f64() / bounds.size.width.to_f64()).clamp(0., 1.);
+    range.start + (ratio * (range.end - range.start) as f64).round() as i64
+}
+
+fn span(window: &mut Window, rect: Bounds<Pixels>, start: Pixels, end: Pixels, color: Hsla) {
+    let start = start.max(rect.left());
+    let end = end.min(rect.right());
+    if end > start {
+        window.paint_quad(fill(
+            Bounds::new(
+                point(start, rect.top()),
+                size(end - start, rect.size.height),
+            ),
+            color,
+        ));
+    }
+}
+
+fn dashed_horizontal(window: &mut Window, start: Pixels, end: Pixels, y: Pixels, color: Hsla) {
+    let mut x = start;
+    while x < end {
+        window.paint_quad(fill(
+            Bounds::new(point(x, y), size((end - x).min(px(3.)), px(1.))),
+            color,
+        ));
+        x += px(8.);
+    }
+}
+
+fn dot(window: &mut Window, center: Point<Pixels>, radius: f32, color: Hsla) {
+    let r = px(radius);
+    window.paint_quad(quad(
+        Bounds::new(center - point(r, r), size(r * 2., r * 2.)),
+        r,
+        color,
+        px(0.),
+        color,
+        gpui::BorderStyle::Solid,
+    ));
+}
+
+fn dashed_line(
+    window: &mut Window,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    color: Hsla,
+    mark: f32,
+    step: f32,
+) {
+    let delta = end - start;
+    let length = f32::from(delta.x).hypot(f32::from(delta.y));
+    let mut path = PathBuilder::stroke(px(1.2));
+    let mut distance = 0.;
+    while distance < length {
+        path.move_to(start + delta * (distance / length));
+        path.line_to(start + delta * ((distance + mark).min(length) / length));
+        distance += step;
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn text_at(
+    text: String,
+    origin: Point<Pixels>,
+    alignment: f32,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let runs = [TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: FontWeight::MEDIUM,
+            ..font("Inter")
+        },
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }];
+    let shaped = window
+        .text_system()
+        .shape_line(text.into(), px(13.), &runs, None);
+    let _ = shaped.paint(
+        point(origin.x - shaped.width * alignment, origin.y),
+        px(16.),
+        window,
+        cx,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dashboard::model::DashboardSession;
+
+    fn sample(t: i64, level: Option<u8>) -> DashboardPoint {
+        DashboardPoint {
+            t,
+            p: level,
+            c: false,
+            v: None,
+        }
+    }
+
+    fn device() -> DashboardDevice {
+        DashboardDevice {
+            identity: "device".into(),
+            name: "Device".into(),
+            latest_percent: Some(52),
+            charging: false,
+            first_at: 0,
+            last_at: 1500,
+            samples: 6,
+            percent_per_day: None,
+            eta_seconds: None,
+            online: true,
+            online_seconds: 1000,
+            offline_seconds: 500,
+            sessions: vec![
+                DashboardSession {
+                    start: 0,
+                    end: 850,
+                    online: true,
+                },
+                DashboardSession {
+                    start: 850,
+                    end: 1500,
+                    online: false,
+                },
+                DashboardSession {
+                    start: 1500,
+                    end: 1800,
+                    online: true,
+                },
+            ],
+            points: vec![
+                sample(0, Some(60)),
+                sample(60, Some(59)),
+                sample(120, Some(58)),
+                sample(180, Some(57)),
+                sample(300, Some(56)),
+                sample(1500, Some(52)),
+            ],
+        }
+    }
+
+    #[test]
+    fn only_short_known_online_gaps_are_eligible_for_dots() {
+        let device = device();
+        let cadence = sampling_cadence(&device.points);
+        assert_eq!(cadence, Some(60));
+        let [a, b, c] = [device.points[2], device.points[3], device.points[4]];
+        assert!(connection(&device, a, b, cadence) == Connection::Observed);
+        assert!(connection(&device, b, c, cadence) == Connection::ShortGap);
+        assert!(connection(&device, b, sample(420, Some(55)), cadence) == Connection::None);
+        assert!(connection(&device, b, sample(240, None), cadence) == Connection::None);
+        assert!(
+            connection(
+                &device,
+                sample(840, Some(55)),
+                sample(900, Some(55)),
+                cadence
+            ) == Connection::None
+        );
+        assert!(connection(&device, c, device.points[5], cadence) == Connection::None);
+    }
+
+    #[test]
+    fn inspector_highlights_real_samples_and_keeps_gap_and_unknown_values_distinct() {
+        let mut device = device();
+        let cadence = sampling_cadence(&device.points);
+        assert_eq!(inspection(&device, 185, cadence).0, Some(device.points[3]));
+        let (highlight, value) = inspection(&device, 240, cadence);
+        assert_eq!(highlight, None);
+        assert!(value.starts_with("57% · Stale"));
+        assert_eq!(
+            inspection(&device, -300, cadence),
+            (None, "No reading".into())
+        );
+        device.points.insert(4, sample(240, None));
+        assert_eq!(
+            inspection(&device, 240, cadence),
+            (None, "Unknown level".into())
+        );
+    }
+}

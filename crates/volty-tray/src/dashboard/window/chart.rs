@@ -3,13 +3,11 @@ use std::sync::{
     Arc,
 };
 
-use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, Sense, Shape, Stroke, Ui,
-};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, Sense, Shape, Stroke, Ui};
 
 use super::{
     super::{
-        design::{semibold, METADATA_SIZE},
+        design::{medium, semibold, METADATA_SIZE},
         model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS, SECONDS_PER_DAY},
     },
     assets::Icon,
@@ -19,27 +17,27 @@ use super::{
 const COLUMNS: usize = 640;
 static NEXT_CHART_ID: AtomicU64 = AtomicU64::new(0);
 pub(super) const CHARGING: Color32 = Color32::from_rgb(250, 204, 21);
-pub(super) const FORECAST_NAMES: [&str; 3] = [
+pub(in crate::dashboard) const FORECAST_NAMES: [&str; 3] = [
     "Since last charge",
     "Current discharge rate",
     "Current charging rate",
 ];
 
-pub(super) struct Chart {
+pub(in crate::dashboard) struct Chart {
     revision: u64,
     identity: Arc<str>,
-    points: Vec<DashboardPoint>,
-    bridges: Vec<(DashboardPoint, DashboardPoint)>,
-    charging: Vec<(i64, i64)>,
+    pub(in crate::dashboard) points: Vec<DashboardPoint>,
+    pub(in crate::dashboard) bridges: Vec<(DashboardPoint, DashboardPoint)>,
+    pub(in crate::dashboard) charging: Vec<(i64, i64)>,
     drain_boundaries: Vec<i64>,
     online_prefix: Vec<i64>,
-    pub(super) forecasts: [Option<Forecast>; 3],
+    pub(in crate::dashboard) forecasts: [Option<Forecast>; 3],
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Forecast {
-    pub(super) start: DashboardPoint,
-    pub(super) latest: DashboardPoint,
+pub(in crate::dashboard) struct Forecast {
+    pub(in crate::dashboard) start: DashboardPoint,
+    pub(in crate::dashboard) latest: DashboardPoint,
     pub(super) rate: f64,
 }
 
@@ -56,7 +54,7 @@ impl Forecast {
         })
     }
 
-    pub(super) fn endpoint(self) -> u8 {
+    pub(in crate::dashboard) fn endpoint(self) -> u8 {
         if self.latest.c {
             100
         } else {
@@ -64,7 +62,7 @@ impl Forecast {
         }
     }
 
-    pub(super) fn rate_label(self) -> String {
+    pub(in crate::dashboard) fn rate_label(self) -> String {
         if self.latest.c {
             format!("{:.1} pp/hour", self.rate.abs() / 24.0)
         } else {
@@ -72,7 +70,7 @@ impl Forecast {
         }
     }
 
-    pub(super) fn eta(self) -> Option<i64> {
+    pub(in crate::dashboard) fn eta(self) -> Option<i64> {
         let drop = f64::from(self.latest.p?) - f64::from(self.endpoint());
         Some(
             self.latest
@@ -333,9 +331,9 @@ pub(super) struct Series<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct TimeRange {
-    pub(super) start: i64,
-    pub(super) end: i64,
+pub(in crate::dashboard) struct TimeRange {
+    pub(in crate::dashboard) start: i64,
+    pub(in crate::dashboard) end: i64,
 }
 
 impl TimeRange {
@@ -362,7 +360,13 @@ impl TimeRange {
                 as i64
     }
 
-    fn zoom(self, full: Self, anchor: i64, scroll: f32, pan: bool) -> Self {
+    pub(in crate::dashboard) fn zoom(
+        self,
+        full: Self,
+        anchor: i64,
+        scroll: f32,
+        pan: bool,
+    ) -> Self {
         let span = self.end - self.start;
         let max_span = full.end - full.start;
         let (span, start) = if pan {
@@ -385,7 +389,7 @@ impl TimeRange {
 }
 
 fn timeline_rect(area: Rect, top: f32, bottom: f32) -> Rect {
-    let leading = if area.width() >= 750.0 { 92.0 } else { 76.0 };
+    let leading = if area.width() >= 750.0 { 108.0 } else { 92.0 };
     Rect::from_min_max(area.min + vec2(leading, top), area.max - vec2(36.0, bottom))
 }
 
@@ -511,6 +515,8 @@ impl Plot<'_> {
             )
         });
         let plot = timeline_rect(area, 13.0, 25.0);
+        #[cfg(feature = "ui-preview")]
+        crate::dashboard::preview::frames::register_chart(ui, plot);
         let hover = response.hover_pos().filter(|pos| plot.contains(*pos));
         if let Some(pos) = hover {
             let (scroll, pan) = ui.input(|input| {
@@ -637,7 +643,7 @@ impl Plot<'_> {
                 pos2(future + 8.0, plot.top() - 3.0),
                 Align2::LEFT_BOTTOM,
                 "FORECAST",
-                FontId::proportional(METADATA_SIZE),
+                medium(METADATA_SIZE),
                 label,
             );
             if future > plot.left() + 70.0 {
@@ -645,7 +651,7 @@ impl Plot<'_> {
                     pos2(future - 5.0, plot.top() - 3.0),
                     Align2::RIGHT_BOTTOM,
                     "Latest readings",
-                    FontId::proportional(METADATA_SIZE),
+                    medium(METADATA_SIZE),
                     label,
                 );
             }
@@ -664,14 +670,15 @@ impl Plot<'_> {
                 pos2(plot.left() - 8.0, y(level)),
                 Align2::RIGHT_CENTER,
                 format!("{level}%"),
-                FontId::proportional(METADATA_SIZE),
+                medium(METADATA_SIZE),
                 label,
             );
         }
         let mut levels = self.thresholds.to_vec();
         levels.sort_unstable();
         levels.dedup();
-        let mut previous_y = plot.bottom() + 14.0;
+        let label_spacing = 16.0;
+        let mut previous_y = plot.bottom() + label_spacing;
         for level in levels {
             let color = if level <= 10 {
                 Color32::from_rgb(197, 108, 114)
@@ -686,13 +693,13 @@ impl Plot<'_> {
                 3.0,
                 5.0,
             );
-            let label_y = y(level).min(previous_y - 14.0);
+            let label_y = y(level).min(previous_y - label_spacing);
             if label_y >= plot.top() {
                 painter.text(
                     pos2(plot.right() + 4.0, label_y),
                     Align2::LEFT_CENTER,
                     format!("{level}%"),
-                    FontId::proportional(METADATA_SIZE),
+                    medium(METADATA_SIZE),
                     color,
                 );
                 previous_y = label_y;
@@ -827,7 +834,7 @@ impl Plot<'_> {
                         projection.series.device.name,
                         platform::chart_date(at, range.end - range.start <= SECONDS_PER_DAY)
                     ),
-                    FontId::proportional(METADATA_SIZE),
+                    medium(METADATA_SIZE),
                     color,
                 );
             }
@@ -838,7 +845,7 @@ impl Plot<'_> {
                 pos2(x(at), plot.bottom() + 6.0),
                 Align2::CENTER_TOP,
                 tick,
-                FontId::proportional(METADATA_SIZE),
+                medium(METADATA_SIZE),
                 label,
             );
         }
@@ -913,7 +920,7 @@ impl Plot<'_> {
         let mut active_hit = None;
         for series in self.series {
             let (area, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 15.0), Sense::click());
+                ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::click());
             if !ui.is_rect_visible(area) {
                 continue;
             }
@@ -923,7 +930,7 @@ impl Plot<'_> {
                 name,
                 egui::Label::new(
                     egui::RichText::new(&series.device.name)
-                        .size(METADATA_SIZE)
+                        .font(medium(METADATA_SIZE))
                         .color(series.color),
                 )
                 .truncate(),
@@ -1218,7 +1225,10 @@ fn bucket(start: i64, end: i64, time: i64) -> usize {
     ((fraction(start, end, time) * COLUMNS as f64) as usize).min(COLUMNS - 1)
 }
 
-pub(super) fn nearest(points: &[DashboardPoint], time: i64) -> Option<DashboardPoint> {
+pub(in crate::dashboard) fn nearest(
+    points: &[DashboardPoint],
+    time: i64,
+) -> Option<DashboardPoint> {
     let index = points.partition_point(|point| point.t < time);
     let previous = index.checked_sub(1).and_then(|i| points.get(i));
     previous
@@ -1261,7 +1271,7 @@ pub(super) fn reading_at(series: Series<'_>, at: i64) -> String {
     )
 }
 
-pub(super) fn voltage(value: Option<u16>) -> String {
+pub(in crate::dashboard) fn voltage(value: Option<u16>) -> String {
     value.map_or_else(
         || "—".to_owned(),
         |v| format!("{:.3} V", f32::from(v) / 1000.0),

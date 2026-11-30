@@ -1,6 +1,8 @@
 //! CLI orchestration for the native dashboard and standalone HTML export.
 
 mod design;
+#[cfg(feature = "gpui-dashboard")]
+mod gpui_window;
 pub(crate) mod live;
 mod management;
 mod model;
@@ -30,7 +32,7 @@ const EMPTY_MESSAGE: &str = "No battery history recorded yet.";
 
 #[cfg(windows)]
 const DASHBOARD_USAGE: &str =
-    "Usage: volty dashboard [--window | --settings | --about] [--days N] [--database PATH] [--output PATH] [--no-open]
+    "Usage: volty dashboard [--window | --settings | --about] [--egui] [--days N] [--database PATH] [--output PATH] [--no-open]
 
 Generates a self-contained local battery-history dashboard. Nothing is uploaded.
 
@@ -38,6 +40,7 @@ Options:
   --window         Show the native battery dashboard
   --settings       Open native Windows settings
   --about          Open About Volty
+  --egui           Use the egui reference renderer for a native window
   --days N          Number of days to include (default 7)
   --database PATH   Read a specific SQLite database instead of the default
   --output PATH     Write the HTML file to PATH (default %TEMP%\\volty-dashboard.html)
@@ -50,6 +53,7 @@ struct DashboardOptions {
     output: Option<PathBuf>,
     no_open: bool,
     page: Option<Page>,
+    egui: bool,
     help: bool,
 }
 
@@ -61,6 +65,7 @@ impl Default for DashboardOptions {
             output: None,
             no_open: false,
             page: None,
+            egui: false,
             help: false,
         }
     }
@@ -76,7 +81,7 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     if let Some(page) = options.page {
-        return open_window(page, options.days, options.database);
+        return open_window(page, options.days, options.database, options.egui);
     }
 
     let database = options.database.map_or_else(HistoryStore::local_path, Ok)?;
@@ -107,13 +112,22 @@ pub fn run_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 pub(crate) fn open_local_window(page: Page) -> Result<(), Box<dyn Error>> {
-    open_window(page, DEFAULT_DAYS, None)
+    open_window(page, DEFAULT_DAYS, None, false)
 }
 
-fn open_window(page: Page, days: u32, database: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+fn open_window(
+    page: Page,
+    days: u32,
+    database: Option<PathBuf>,
+    _egui: bool,
+) -> Result<(), Box<dyn Error>> {
     let local = database.is_none();
     let launch = || {
         let path = database.map_or_else(HistoryStore::local_path, Ok)?;
+        #[cfg(feature = "gpui-dashboard")]
+        if !_egui {
+            return gpui_window::open(DashboardBackend::new(path, local), days, page, None, None);
+        }
         window::open_dashboard_window(
             DashboardBackend::new(path, local),
             days,
@@ -154,6 +168,7 @@ fn parse_args(args: &[String]) -> Result<DashboardOptions, Box<dyn Error>> {
         match argument.as_str() {
             "-h" | "--help" | "help" => options.help = true,
             "--no-open" => options.no_open = true,
+            "--egui" => options.egui = true,
             "--window" => {
                 options.page.get_or_insert(Page::History);
             }
@@ -193,6 +208,9 @@ fn parse_args(args: &[String]) -> Result<DashboardOptions, Box<dyn Error>> {
         }
         index += 1;
     }
+    if options.egui && options.page.is_none() && !options.help {
+        return Err(usage_error("--egui requires a native window option"));
+    }
     Ok(options)
 }
 
@@ -228,6 +246,14 @@ mod tests {
 
         assert_eq!(options.page, Some(Page::History));
         assert_eq!(options.days, 14);
+    }
+
+    #[test]
+    fn egui_reference_requires_a_native_window() {
+        let options = parse_args(&["--window".to_owned(), "--egui".to_owned()]).unwrap();
+        assert!(options.egui);
+        assert_eq!(options.page, Some(Page::History));
+        assert!(parse_args(&["--egui".to_owned()]).is_err());
     }
 
     #[test]

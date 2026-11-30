@@ -26,13 +26,13 @@ use crate::{
 
 mod validation;
 
-enum Action {
+pub(in crate::dashboard) enum Action {
     Load,
     Save(Box<DashboardSettingsUpdate>),
     Test,
 }
 
-enum Reply {
+pub(in crate::dashboard) enum Reply {
     Loaded(Result<SettingsData, String>),
     Saved(Result<SettingsData, String>),
     SaveFailed {
@@ -42,13 +42,16 @@ enum Reply {
     Tested(Result<(), String>),
 }
 
-pub(super) struct Worker {
-    actions: mpsc::Sender<Action>,
-    replies: mpsc::Receiver<Reply>,
+pub(in crate::dashboard) struct Worker {
+    pub(in crate::dashboard) actions: mpsc::Sender<Action>,
+    pub(in crate::dashboard) replies: mpsc::Receiver<Reply>,
 }
 
 impl Worker {
-    pub(super) fn start(ctx: Context, backend: Arc<DashboardBackend>) -> io::Result<Self> {
+    pub(in crate::dashboard) fn start(
+        wake: impl Fn() + Send + 'static,
+        backend: Arc<DashboardBackend>,
+    ) -> io::Result<Self> {
         let (actions, requests) = mpsc::channel();
         let (responses, replies) = mpsc::channel();
         thread::Builder::new()
@@ -78,7 +81,7 @@ impl Worker {
                     if responses.send(reply).is_err() {
                         break;
                     }
-                    ctx.request_repaint();
+                    wake();
                 }
             })?;
         Ok(Self { actions, replies })
@@ -86,16 +89,16 @@ impl Worker {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Draft {
-    preferences: DashboardSettings,
-    thresholds: String,
-    repeat: String,
-    red_at: String,
-    yellow_at: String,
+pub(in crate::dashboard) struct Draft {
+    pub(in crate::dashboard) preferences: DashboardSettings,
+    pub(in crate::dashboard) thresholds: String,
+    pub(in crate::dashboard) repeat: String,
+    pub(in crate::dashboard) red_at: String,
+    pub(in crate::dashboard) yellow_at: String,
 }
 
 impl Draft {
-    fn new(preferences: DashboardSettings) -> Self {
+    pub(in crate::dashboard) fn new(preferences: DashboardSettings) -> Self {
         Self {
             thresholds: preferences
                 .low_battery_thresholds
@@ -110,7 +113,7 @@ impl Draft {
         }
     }
 
-    fn colors(&self) -> Result<BatteryColorMap, &'static str> {
+    pub(in crate::dashboard) fn colors(&self) -> Result<BatteryColorMap, &'static str> {
         let p = &self.preferences;
         validation::validate_color_map(
             &self.red_at,
@@ -131,11 +134,14 @@ impl Draft {
         Ok(normalized)
     }
 
-    fn theme(&self) -> AppTheme {
+    pub(in crate::dashboard) fn theme(&self) -> AppTheme {
         AppTheme::parse(&self.preferences.app_theme).unwrap_or(AppTheme::System)
     }
 
-    fn update(&self, original: &Self) -> Result<DashboardSettingsUpdate, &'static str> {
+    pub(in crate::dashboard) fn update(
+        &self,
+        original: &Self,
+    ) -> Result<DashboardSettingsUpdate, &'static str> {
         let p = &self.preferences;
         let colors = self.colors()?;
         Ok(DashboardSettingsUpdate {

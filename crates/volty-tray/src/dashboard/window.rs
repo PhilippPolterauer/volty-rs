@@ -1,13 +1,13 @@
 mod about;
-mod analytics;
+pub(super) mod analytics;
 mod assets;
-mod chart;
+pub(super) mod chart;
 mod chrome;
 mod manage;
 mod navigation;
-mod platform;
-mod settings;
-mod worker;
+pub(super) mod platform;
+pub(super) mod settings;
+pub(super) mod worker;
 
 pub(crate) use platform::{notify_appearance, notify_dashboard, notify_live};
 
@@ -53,6 +53,10 @@ pub(super) struct PreviewOptions {
     pub(super) live: Vec<LiveDevice>,
     pub(super) cleanup: bool,
     pub(super) invalid_settings: bool,
+    #[cfg(feature = "ui-preview")]
+    pub(super) capture: Option<super::preview::frames::Capture>,
+    #[cfg(feature = "ui-preview")]
+    pub(super) typography: bool,
 }
 
 pub(super) fn open_dashboard_window(
@@ -73,10 +77,17 @@ pub(super) fn open_dashboard_window(
         WINDOW_TITLE
     };
     let icon = app_icon::dashboard_icon()?;
+    #[cfg(feature = "ui-preview")]
+    let typography = launch
+        .preview
+        .as_ref()
+        .is_some_and(|preview| preview.typography);
+    #[cfg(not(feature = "ui-preview"))]
+    let typography = false;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(size)
-            .with_decorations(false)
+            .with_decorations(typography)
             .with_min_inner_size([660.0, 460.0])
             .with_icon(icon.clone()),
         ..Default::default()
@@ -98,8 +109,12 @@ pub(super) fn open_dashboard_window(
             apply_visuals(ctx, contrast);
             let system = platform::hwnd(cc)
                 .and_then(|window| platform::listen_to_system(window, ctx.clone()).ok());
+            let wake = {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            };
             let signals = if backend.is_local() {
-                Some(WindowSignals::start(ctx.clone())?)
+                Some(WindowSignals::start(wake.clone())?)
             } else {
                 None
             };
@@ -114,9 +129,9 @@ pub(super) fn open_dashboard_window(
                 .is_some_and(|preview| preview.cleanup);
             let show_live = cfg!(feature = "dashboard") && backend.is_local();
             let backend = Arc::new(backend);
-            let settings_worker = settings::Worker::start(ctx.clone(), Arc::clone(&backend))?;
-            let worker = if cfg!(feature = "dashboard") {
-                Some(Worker::start(ctx.clone(), backend)?)
+            let settings_worker = settings::Worker::start(wake.clone(), Arc::clone(&backend))?;
+            let worker = if cfg!(feature = "dashboard") && !typography {
+                Some(Worker::start(wake, backend)?)
             } else {
                 None
             };
@@ -125,6 +140,13 @@ pub(super) fn open_dashboard_window(
                 .as_ref()
                 .is_some_and(|preview| preview.invalid_settings);
             let mut dashboard = Dashboard {
+                #[cfg(feature = "ui-preview")]
+                frame_capture: launch
+                    .preview
+                    .as_ref()
+                    .and_then(|preview| preview.capture.clone()),
+                #[cfg(feature = "ui-preview")]
+                preview_typography: typography,
                 analytics: analytics::HistoryView::default(),
                 manage_view: manage::ManageView::default(),
                 management_refresh: false,
@@ -189,6 +211,10 @@ impl Page {
 }
 
 struct Dashboard {
+    #[cfg(feature = "ui-preview")]
+    preview_typography: bool,
+    #[cfg(feature = "ui-preview")]
+    frame_capture: Option<super::preview::frames::Capture>,
     analytics: analytics::HistoryView,
     manage_view: manage::ManageView,
     management_refresh: bool,
@@ -530,11 +556,18 @@ impl Dashboard {
 }
 
 impl eframe::App for Dashboard {
+    #[cfg(feature = "ui-preview")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(capture) = &self.frame_capture {
+            capture.advance(ctx, input, self.preview_ready);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(LiveUpdate(live)) = self
             .signals
             .as_ref()
-            .and_then(|signals| signals.take_live(ctx))
+            .and_then(|signals| signals.take_live(|| ctx.request_repaint()))
         {
             if self.show_live {
                 if self.selected.is_none() {
@@ -728,6 +761,20 @@ impl eframe::App for Dashboard {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        #[cfg(feature = "ui-preview")]
+        if self.preview_typography {
+            super::preview::typography(ui);
+            if !self.preview_ready {
+                self.preview_ready = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(
+                    "Volty UI Preview — Typography".to_owned(),
+                ));
+            }
+            if let Some(capture) = &self.frame_capture {
+                capture.rendered(ui.ctx(), true);
+            }
+            return;
+        }
         Frame::new().fill(canvas(ui)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -767,6 +814,10 @@ impl eframe::App for Dashboard {
                 }
                 .to_owned(),
             ));
+        }
+        #[cfg(feature = "ui-preview")]
+        if let Some(capture) = &self.frame_capture {
+            capture.rendered(ui.ctx(), self.preview_ready);
         }
     }
 }
