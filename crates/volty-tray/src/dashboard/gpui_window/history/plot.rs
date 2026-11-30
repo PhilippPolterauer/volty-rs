@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{
-    canvas, div, fill, font, point, prelude::*, px, quad, rgb, rgba, size, Bounds, ContentMask,
-    Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
+    canvas, div, fill, font, point, prelude::*, px, quad, rgb, size, Bounds, ContentMask, Context,
+    FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -18,7 +18,7 @@ use super::{
 };
 
 const LEFT_INSET: f32 = 122.;
-const RIGHT_INSET: f32 = 78.;
+const RIGHT_INSET: f32 = 51.;
 const TOP_INSET: f32 = 7.;
 const READINGS_INSET: f32 = 9.;
 
@@ -61,6 +61,8 @@ impl Dashboard {
             },
             charging: !state.hide_charging,
             thresholds: !state.hide_thresholds,
+            fit_levels: state.fit_levels,
+            geometry: state.geometry.clone(),
             bridge_gaps: state.bridge_gaps,
         };
         let bounds = state.plot.clone();
@@ -253,10 +255,127 @@ struct Plot {
     forecasts: [bool; 3],
     charging: bool,
     thresholds: bool,
+    fit_levels: bool,
     bridge_gaps: bool,
+    geometry: GeometryCache,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct GeometryCache(Rc<RefCell<Option<Geometry>>>);
+
+struct Geometry {
+    snapshot: Arc<Snapshot>,
+    visible: Vec<(usize, Hsla)>,
+    focused: Option<String>,
+    range: TimeRange,
+    graph: Bounds<Pixels>,
+    scale: (u8, u8),
+    fit_levels: bool,
+    forecasts: [bool; 3],
+    paths: Vec<Option<gpui::Path<Pixels>>>,
+}
+
+fn battery_y(graph: Bounds<Pixels>, (low, high): (u8, u8), level: u8) -> Pixels {
+    graph.bottom()
+        - graph.size.height * ((f32::from(level.min(100)) - f32::from(low)) / f32::from(high - low))
 }
 
 impl Plot {
+    fn samples<'a>(&self, device: &'a DashboardDevice, neighbors: bool) -> &'a [DashboardPoint] {
+        let first = device.points.partition_point(|p| p.t < self.range.start);
+        let last = device.points.partition_point(|p| p.t <= self.range.end);
+        &device.points[first.saturating_sub(usize::from(neighbors))
+            ..(last + usize::from(neighbors)).min(device.points.len())]
+    }
+
+    fn geometry(
+        &self,
+        graph: Bounds<Pixels>,
+        x: impl Fn(i64) -> Pixels,
+    ) -> std::cell::Ref<'_, Geometry> {
+        let current = self.geometry.0.borrow();
+        if current.as_ref().is_some_and(|cached| {
+            Arc::ptr_eq(&cached.snapshot, &self.snapshot)
+                && cached.visible == self.visible
+                && cached.focused == self.focused
+                && cached.range == self.range
+                && cached.graph == graph
+                && cached.fit_levels == self.fit_levels
+                && cached.forecasts == self.forecasts
+        }) {
+            return std::cell::Ref::map(current, |cache| cache.as_ref().unwrap());
+        }
+        drop(current);
+        let mut scale = (0, 100);
+        if self.fit_levels {
+            let mut bounds = None::<(u8, u8)>;
+            for &(i, _) in &self.visible {
+                let points = self.samples(&self.snapshot.data.devices[i], false);
+                let forecasts = self.snapshot.charts[i]
+                    .forecasts
+                    .into_iter()
+                    .zip(self.forecasts)
+                    .filter_map(|(fit, enabled)| {
+                        fit.filter(|fit| enabled && forecast_available(*fit, self.now))
+                    })
+                    .flat_map(|fit| [fit.latest.p, Some(fit.endpoint())]);
+                for level in points
+                    .iter()
+                    .map(|point| point.p)
+                    .chain(forecasts)
+                    .flatten()
+                {
+                    let level = level.min(100);
+                    bounds = Some(bounds.map_or((level, level), |(low, high)| {
+                        (low.min(level), high.max(level))
+                    }));
+                }
+            }
+            if let Some((low, high)) = bounds {
+                scale = (
+                    low.saturating_sub(3) / 5 * 5,
+                    (high.saturating_add(3).div_ceil(5) * 5).min(100),
+                );
+            }
+        }
+        let paths = self
+            .visible
+            .iter()
+            .map(|&(i, _)| {
+                let device = &self.snapshot.data.devices[i];
+                let mut path = PathBuilder::stroke(trace_width(
+                    self.focused.as_deref() == Some(device.identity.as_str()),
+                ));
+                let mut drawing = false;
+                for pair in self.samples(device, true).windows(2) {
+                    let [a, b] = [pair[0], pair[1]];
+                    if connection(device, a, b, self.cadence[i]) == Connection::Observed {
+                        if !drawing {
+                            path.move_to(point(x(a.t), battery_y(graph, scale, a.p.unwrap())));
+                        }
+                        path.line_to(point(x(b.t), battery_y(graph, scale, b.p.unwrap())));
+                        drawing = true;
+                    } else {
+                        drawing = false;
+                    }
+                }
+                path.build().ok()
+            })
+            .collect();
+        *self.geometry.0.borrow_mut() = Some(Geometry {
+            snapshot: Arc::clone(&self.snapshot),
+            visible: self.visible.clone(),
+            focused: self.focused.clone(),
+            range: self.range,
+            graph,
+            scale,
+            fit_levels: self.fit_levels,
+            forecasts: self.forecasts,
+            paths,
+        });
+        std::cell::Ref::map(self.geometry.0.borrow(), |cache| cache.as_ref().unwrap())
+    }
+
     fn paint(
         &self,
         area: Bounds<Pixels>,
@@ -270,9 +389,53 @@ impl Plot {
                     * ((at - self.range.start) as f64 / (self.range.end - self.range.start) as f64)
                         as f32
         };
-        let y = |level: u8| graph.bottom() - graph.size.height * (f32::from(level) / 100.);
+        let geometry = self.geometry(graph, x);
+        let (low, high) = geometry.scale;
+        let y = |level: u8| battery_y(graph, geometry.scale, level);
         let p = self.colors;
-        for level in [0, 25, 50, 75, 100] {
+        let charging_color = super::charging_color(p);
+        let focused = self.visible.iter().map(|&(i, _)| i).find(|&i| {
+            self.focused.as_deref() == Some(self.snapshot.data.devices[i].identity.as_str())
+        });
+        if let Some(i) = focused {
+            for session in self.snapshot.data.devices[i]
+                .sessions
+                .iter()
+                .filter(|s| !s.online)
+            {
+                span(
+                    window,
+                    graph,
+                    x(session.start),
+                    x(session.end),
+                    p.muted.opacity(0.09),
+                );
+            }
+        }
+        if self.charging {
+            for &(i, _) in &self.visible {
+                for &(start, end) in &self.snapshot.charts[i].charging {
+                    span(
+                        window,
+                        graph,
+                        x(start),
+                        x(end),
+                        charging_color.opacity(0.23),
+                    );
+                }
+            }
+        }
+        let step = match high - low {
+            0..=20 => 5,
+            21..=50 => 10,
+            51..=85 => 20,
+            _ => 25,
+        };
+        for level in (low..=high).filter(|&level| {
+            level == low
+                || level == high
+                || (level % step == 0 && level - low >= 5 && high - level >= 5)
+        }) {
             window.paint_quad(fill(
                 Bounds::new(
                     point(graph.left(), y(level)),
@@ -303,52 +466,34 @@ impl Plot {
                 cx,
             );
         }
-        if self.thresholds {
-            let label_x = area.right() - px(2.);
-            let minimum_label_y = graph.top() + px(18.);
-            let mut first_label_y = None;
-            let mut previous = graph.bottom() + px(16.);
-            let mut levels = self.snapshot.thresholds.clone();
-            levels.sort_unstable();
-            levels.dedup();
-            for level in levels {
-                let color: Hsla = if p.dark {
-                    rgb(if level <= 10 { 0xdd858a } else { 0xd2a37b }).into()
-                } else {
-                    rgb(if level <= 10 { 0x9e2f39 } else { 0x805621 }).into()
-                };
-                let label_y = y(level).max(minimum_label_y).min(previous - px(16.));
-                if label_y >= minimum_label_y {
-                    let label_top = label_y - px(8.);
-                    text_at(
-                        format!("{level}%"),
-                        point(label_x, label_top),
-                        1.,
-                        p.muted,
-                        window,
-                        cx,
-                    );
-                    first_label_y = Some(label_top);
-                    previous = label_y;
-                }
-                dashed_horizontal(
-                    window,
-                    graph.left(),
-                    graph.right(),
-                    y(level),
-                    color.opacity(0.36),
-                );
-            }
-            if let Some(first_label_y) = first_label_y {
-                text_at(
-                    "Alerts".into(),
-                    point(label_x, first_label_y - px(16.)),
-                    1.,
-                    p.muted,
-                    window,
-                    cx,
-                );
-            }
+        if let Some(level) = self
+            .snapshot
+            .thresholds
+            .iter()
+            .max()
+            .copied()
+            .filter(|level| self.thresholds && focused.is_some() && (low..=high).contains(level))
+        {
+            dashed_horizontal(
+                window,
+                graph.left(),
+                graph.right(),
+                y(level),
+                charging_color.opacity(0.52),
+            );
+            let label_y = if y(level) - graph.top() > px(16.) {
+                y(level) - px(16.)
+            } else {
+                y(level)
+            };
+            text_at(
+                format!("Alert {level}%"),
+                point(graph.left() + px(5.), label_y),
+                0.,
+                charging_color,
+                window,
+                cx,
+            );
         }
         window.with_content_mask(Some(ContentMask { bounds: graph }), |window| {
             let focus = self.focused.as_deref();
@@ -362,17 +507,6 @@ impl Plot {
                     p.raised.opacity(0.7),
                 );
             }
-            if let Some(index) = self
-                .visible
-                .iter()
-                .map(|&(index, _)| index)
-                .find(|&i| Some(self.snapshot.data.devices[i].identity.as_str()) == focus)
-                .filter(|_| self.charging)
-            {
-                for &(start, end) in &self.snapshot.charts[index].charging {
-                    span(window, graph, x(start), x(end), rgba(0xd2bd4826).into());
-                }
-            }
             if let Some(selection) = self.selection {
                 span(
                     window,
@@ -382,32 +516,19 @@ impl Plot {
                     p.accent.opacity(0.22),
                 );
             }
-            for &(i, color) in &self.visible {
+            for (row, &(i, color)) in self.visible.iter().enumerate() {
                 let chart = &self.snapshot.charts[i];
                 let device = &self.snapshot.data.devices[i];
                 let focused = Some(device.identity.as_str()) == focus;
                 let ink = color.opacity(if focused { 1. } else { 0.72 });
-                let first = device
-                    .points
-                    .partition_point(|p| p.t < self.range.start)
-                    .saturating_sub(1);
-                let end = (device.points.partition_point(|p| p.t <= self.range.end) + 1)
-                    .min(device.points.len());
-                let samples = &device.points[first..end];
-                let cadence = self.cadence[i];
-                let mut path = PathBuilder::stroke(trace_width(focused));
-                let mut drawing = false;
-                for pair in samples.windows(2) {
-                    let [a, b] = [pair[0], pair[1]];
-                    match connection(device, a, b, cadence) {
-                        Connection::Observed => {
-                            if !drawing {
-                                path.move_to(point(x(a.t), y(a.p.unwrap())));
-                            }
-                            path.line_to(point(x(b.t), y(b.p.unwrap())));
-                            drawing = true;
-                        }
-                        Connection::ShortGap if self.bridge_gaps => {
+                let samples = self.samples(device, true);
+                if let Some(path) = &geometry.paths[row] {
+                    window.paint_path(path.clone(), ink);
+                }
+                if self.bridge_gaps {
+                    for pair in samples.windows(2) {
+                        let [a, b] = [pair[0], pair[1]];
+                        if connection(device, a, b, self.cadence[i]) == Connection::ShortGap {
                             dashed_line(
                                 window,
                                 point(x(a.t), y(a.p.unwrap())),
@@ -416,28 +537,24 @@ impl Plot {
                                 1.,
                                 5.,
                             );
-                            drawing = false;
                         }
-                        _ => drawing = false,
                     }
                 }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, ink);
-                }
-                if self.markers {
-                    let mut last_marker = graph.left() - px(5.);
-                    for sample in samples {
-                        if let Some(level) = sample.p {
-                            let sample_x = x(sample.t);
-                            if sample_x - last_marker >= px(5.) {
-                                dot(
-                                    window,
-                                    point(sample_x, y(level)),
-                                    if focused { 1.35 } else { 1. },
-                                    ink,
-                                );
-                                last_marker = sample_x;
-                            }
+                let mut last_marker = None::<Point<Pixels>>;
+                for sample in samples.iter().filter(|point| point.c || self.markers) {
+                    if let Some(level) = sample.p {
+                        let center = point(x(sample.t), y(level));
+                        if last_marker.is_none_or(|last| {
+                            center.x - last.x >= px(5.)
+                                || (sample.c && (center.y - last.y).abs() >= px(6.))
+                        }) {
+                            dot(
+                                window,
+                                center,
+                                if focused { 1.35 } else { 1. },
+                                ink.opacity(if sample.c { 0.62 } else { 1. }),
+                            );
+                            last_marker = Some(center);
                         }
                     }
                 }
@@ -479,23 +596,28 @@ impl Plot {
             let level = sample.p.unwrap();
             let center = point(x(sample.t), y(level));
             dot(window, center, 2.7, color);
-            let label_x = center.x + px(6.);
-            let label_y = [0., -16., 16., -32., 32.]
+            let right_aligned = center.x - graph.left() >= px(172.).min(graph.size.width / 2.);
+            let label_x = if right_aligned {
+                center.x - px(6.)
+            } else {
+                center.x + px(6.)
+            };
+            let label_y = [-12., 12., -28., 28.]
                 .into_iter()
                 .map(|offset| center.y - px(8.) + px(offset))
                 .find(|at| {
                     *at >= graph.top() - px(8.)
                         && *at <= graph.bottom() - px(5.)
                         && labels.iter().all(|&(x, y)| {
-                            (x - label_x).abs() >= px(38.) || (y - *at).abs() >= px(15.)
+                            (x - label_x).abs() >= px(172.) || (y - *at).abs() >= px(15.)
                         })
                 });
             if let Some(label_y) = label_y {
                 labels.push((label_x, label_y));
                 text_at(
-                    format!("{level}%"),
+                    format!("{level}% · {}", device.name),
                     point(label_x, label_y),
-                    0.,
+                    if right_aligned { 1. } else { 0. },
                     color,
                     window,
                     cx,
@@ -503,9 +625,8 @@ impl Plot {
             }
         }
         let activity_y = graph.bottom() + px(38.);
-        let charging_color = rgb(if p.dark { 0xe1b85a } else { 0xa66c12 }).into();
         let offline_color = rgb(if p.dark { 0x536579 } else { 0x8a98a7 }).into();
-        let online_color = p.accent;
+        let online_color = rgb(if p.dark { 0xb5c4d2 } else { 0x526576 }).into();
         if !self.visible.is_empty() {
             window.paint_quad(fill(
                 Bounds::new(
@@ -575,6 +696,7 @@ impl Plot {
             );
             dot(window, point(area.left() + px(4.), top + px(9.)), 3., color);
             window.paint_quad(fill(track, p.canvas));
+            let mut active_span = None;
             for session in &device.sessions {
                 let fill = if session.online {
                     online_color
@@ -582,9 +704,37 @@ impl Plot {
                     offline_color
                 };
                 span(window, track, x(session.start), x(session.end), fill);
+                if self
+                    .cursor
+                    .is_some_and(|at| (session.start..session.end).contains(&at))
+                {
+                    active_span = Some((session.start, session.end));
+                }
             }
-            for &(start, end) in &self.snapshot.charts[i].charging {
-                span(window, track, x(start), x(end), charging_color);
+            if self.charging {
+                for &(start, end) in &self.snapshot.charts[i].charging {
+                    span(window, track, x(start), x(end), charging_color);
+                    if self.cursor.is_some_and(|at| (start..end).contains(&at)) {
+                        active_span = Some((start, end));
+                    }
+                }
+            }
+            if let Some((start, end)) = active_span {
+                let left = x(start).max(track.left());
+                let right = x(end).min(track.right());
+                if left < right {
+                    window.paint_quad(quad(
+                        Bounds::new(
+                            point(left, track.top()),
+                            size(right - left, track.size.height),
+                        ),
+                        px(0.),
+                        p.canvas.opacity(0.15),
+                        px(1.),
+                        p.text,
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
             }
         }
         if let Some(at) = self
@@ -728,7 +878,9 @@ fn connection(
     cadence: Option<i64>,
 ) -> Connection {
     let delta = b.t.saturating_sub(a.t);
-    if a.p.is_none()
+    if a.c
+        || b.c
+        || a.p.is_none()
         || b.p.is_none()
         || delta > OFFLINE_AFTER_SECONDS
         || !online_at(device, a.t, b.t)
@@ -737,7 +889,7 @@ fn connection(
     }
     match cadence {
         Some(cadence) if delta > cadence * 3 / 2 => {
-            if delta <= cadence * 3 && a.c == b.c {
+            if delta <= cadence * 3 {
                 Connection::ShortGap
             } else {
                 Connection::None

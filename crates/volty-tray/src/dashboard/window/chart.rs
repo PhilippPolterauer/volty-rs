@@ -11,12 +11,12 @@ pub(in crate::dashboard) const FORECAST_NAMES: [&str; 3] = [
 pub(in crate::dashboard) struct Chart {
     pub(in crate::dashboard) charging: Vec<(i64, i64)>,
     pub(in crate::dashboard) forecasts: [Option<Forecast>; 3],
+    pub(in crate::dashboard) online_seconds: i64,
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::dashboard) struct Forecast {
-    #[cfg(test)]
-    start: DashboardPoint,
+    pub(in crate::dashboard) start_at: i64,
     pub(in crate::dashboard) latest: DashboardPoint,
     pub(super) rate: f64,
 }
@@ -28,8 +28,7 @@ impl Forecast {
         (elapsed >= if latest.c { 300 } else { 3_600 }
             && if latest.c { change < 0.0 } else { change > 0.0 })
         .then(|| Self {
-            #[cfg(test)]
-            start,
+            start_at: start.t,
             latest,
             rate: change * SECONDS_PER_DAY as f64 / elapsed as f64,
         })
@@ -45,9 +44,9 @@ impl Forecast {
 
     pub(in crate::dashboard) fn rate_label(self) -> String {
         if self.latest.c {
-            format!("{:.1} pp/hour", self.rate.abs() / 24.0)
+            format!("{:.1}%/hour", self.rate.abs() / 24.0)
         } else {
-            format!("{:.1} pp/day", self.rate)
+            format!("{:.1}%/day", self.rate)
         }
     }
 
@@ -83,7 +82,15 @@ impl Chart {
                 let end = device
                     .points
                     .get(index + 1)
-                    .map_or(point.t, |next| next.t)
+                    .map_or_else(
+                        || {
+                            device
+                                .sessions
+                                .last()
+                                .map_or(point.t, |session| session.end)
+                        },
+                        |next| next.t,
+                    )
                     .min(point.t.saturating_add(OFFLINE_AFTER_SECONDS));
                 match intervals.last_mut() {
                     Some((_, previous_end)) if *previous_end == point.t => *previous_end = end,
@@ -142,6 +149,12 @@ impl Chart {
         Self {
             charging,
             forecasts,
+            online_seconds: device
+                .sessions
+                .iter()
+                .filter(|session| session.online)
+                .map(|session| session.end - session.start)
+                .sum(),
         }
     }
 }
@@ -247,9 +260,9 @@ mod tests {
         let [cycle, recent, charge] = Chart::new(&data.devices[0]).forecasts;
         assert!(charge.is_none());
         let (cycle, recent) = (cycle.unwrap(), recent.unwrap());
-        assert_eq!(cycle.start.t, 2 * hour);
+        assert_eq!(cycle.start_at, 2 * hour);
         assert_eq!(cycle.rate, 12.0);
-        assert_eq!(recent.start.t, 26 * hour);
+        assert_eq!(recent.start_at, 26 * hour);
         assert_eq!(recent.rate, 8.0);
         assert_eq!(recent.eta(), Some(266 * hour));
         assert!(Chart::new(&build(true).devices[0])
@@ -282,10 +295,10 @@ mod tests {
         let [cycle, recent, charge] = Chart::new(&data.devices[0]).forecasts;
         assert!(cycle.is_none() && recent.is_none());
         let charge = charge.unwrap();
-        assert_eq!(charge.start.t, 1800);
+        assert_eq!(charge.start_at, 1800);
         assert_eq!(charge.endpoint(), 100);
         assert_eq!(charge.eta(), Some(4200));
-        assert_eq!(charge.rate_label(), "120.0 pp/hour");
+        assert_eq!(charge.rate_label(), "120.0%/hour");
     }
 
     #[test]

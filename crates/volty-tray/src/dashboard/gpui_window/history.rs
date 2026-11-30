@@ -8,15 +8,15 @@ use std::{
 };
 
 use gpui::{
-    canvas, div, fill, img, point, prelude::*, px, quad, rgb, size, uniform_list, Bounds,
-    ClipboardItem, Context, Div, FontWeight, Hsla, PathBuilder, Pixels, RenderImage,
-    UniformListScrollHandle, Window,
+    div, img, prelude::*, px, rgb, uniform_list, Bounds, ClipboardItem, Context, Div, FontWeight,
+    Hsla, Pixels, RenderImage, UniformListScrollHandle, Window,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::{Scrollbar, ScrollbarShow},
     switch::Switch,
+    tooltip::Tooltip,
 };
 
 use super::{button, caption, heading, left_accent, panel, Colors, Dashboard, Snapshot};
@@ -52,6 +52,8 @@ pub(super) struct State {
     cadence: Vec<Option<i64>>,
     hide_charging: bool,
     hide_thresholds: bool,
+    fit_levels: bool,
+    geometry: plot::GeometryCache,
     bridge_gaps: bool,
     expanded: bool,
     collapsed: bool,
@@ -406,9 +408,6 @@ impl Dashboard {
                             })),
                         )
                     })
-                    .when(compact && show_devices && count > 0, |header| {
-                        header.child(caption("Select to focus · Check to compare", p))
-                    })
                     .child(caption(format!("{visible} visible"), p)),
             )
             .when(show_devices && count > 8, |view| {
@@ -469,15 +468,31 @@ impl Dashboard {
                                         || recorded.is_some_and(|d| d.charging && d.online),
                                         |r| r.charging,
                                     );
+                                    let low = level.is_some_and(|level| {
+                                        snapshot
+                                            .thresholds
+                                            .iter()
+                                            .any(|&threshold| level <= threshold)
+                                    });
                                     panel(p)
                                         .p_2()
                                         .gap_1()
                                         .when(compact, |card| card.w(px(198.)).py_1())
                                         .relative()
                                         .bg(if active { p.raised } else { p.surface })
-                                        .border_color(p.surface)
+                                        .border_color(if active {
+                                            accent.opacity(0.65)
+                                        } else {
+                                            p.surface
+                                        })
                                         .child(left_accent(p, accent, active))
                                         .id(gpui::SharedString::from(format!("device-card-{id}")))
+                                        .tooltip({
+                                            let label = format!("Focus {name}");
+                                            move |window, cx| {
+                                                Tooltip::new(label.clone()).build(window, cx)
+                                            }
+                                        })
                                         .tab_index(0)
                                         .focus(move |card| card.border_color(p.accent))
                                         .cursor_pointer()
@@ -520,6 +535,11 @@ impl Dashboard {
                                                     )
                                                     .size(px(17.))
                                                     .px_0()
+                                                    .tooltip(if checked {
+                                                        "Remove from comparison"
+                                                    } else {
+                                                        "Compare on chart"
+                                                    })
                                                     .rounded_sm()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
@@ -544,16 +564,23 @@ impl Dashboard {
                                                 .items_center()
                                                 .child(
                                                     heading(level_text, 17.)
+                                                        .font_family("Consolas")
                                                         .text_color(accent)
                                                         .when(compact, |level| {
                                                             level.line_height(px(22.))
                                                         }),
                                                 )
                                                 .map(|div| {
-                                                    div.child(caption(
-                                                        if charging { "Charging" } else { status },
-                                                        p,
-                                                    ))
+                                                    div.child(
+                                                        caption(if low { "Low" } else { "" }, p)
+                                                            .text_color(p.danger),
+                                                    )
+                                                    .child(if charging {
+                                                        caption("⚡ Charging", p)
+                                                            .text_color(charging_color(p))
+                                                    } else {
+                                                        caption(status, p)
+                                                    })
                                                 }),
                                         )
                                         .child(div().rounded_md().h(px(4.)).bg(p.raised).child(
@@ -564,12 +591,6 @@ impl Dashboard {
                                 }),
                         ),
                 )
-            })
-            .when(!compact && count > 0, |sidebar| {
-                sidebar.child(caption(
-                    "Select a device to focus it. Check it to compare.",
-                    p,
-                ))
             })
     }
 
@@ -595,9 +616,6 @@ impl Dashboard {
                 .child(caption("No battery history recorded yet.", p));
         };
         let reading = live.and_then(|live| live.reading);
-        let level = reading
-            .and_then(|r| r.level.value())
-            .or_else(|| device.and_then(|d| d.latest_percent));
         let charging = reading.map_or_else(
             || device.is_some_and(|d| d.charging && d.online),
             |r| r.charging,
@@ -609,22 +627,27 @@ impl Dashboard {
                 .flatten()
                 .find(|fit| fit.latest.c == charging && forecast_available(*fit, now))
         });
-        let eta = estimate
-            .and_then(|fit| fit.eta())
-            .map(|end| human_duration(end - now))
-            .or_else(|| {
-                reading
-                    .and_then(|r| r.remaining_seconds)
-                    .map(|s| human_duration(s as i64))
-            });
-        let accent = series_color(self.history.color_slot(focused.unwrap_or_default()), p.dark);
-        let battery_state = if charging {
-            Some("Charging")
-        } else if estimate.is_some() {
-            Some("Discharging")
-        } else {
-            None
-        };
+        let endpoint = estimate.and_then(|fit| fit.eta()).or_else(|| {
+            (!charging)
+                .then(|| reading.and_then(|r| r.remaining_seconds))
+                .flatten()
+                .map(|seconds| now.saturating_add(seconds as i64))
+        });
+        let eta = endpoint.map(|end| human_duration(end - now));
+        let at = device.map(|device| device.last_at);
+        let last_reading = at.map_or_else(
+            || "No recorded history".into(),
+            |at| {
+                let age = now.saturating_sub(at).max(0);
+                let relative = match age / 60 {
+                    0 => "just now".into(),
+                    minutes @ 1..=59 => format!("{minutes} min ago"),
+                    hours @ 60..=1439 => format!("{} h ago", hours / 60),
+                    days => format!("{} d ago", days / 1440),
+                };
+                format!("Last reading {relative}")
+            },
+        );
         div()
             .flex()
             .flex_col()
@@ -638,93 +661,40 @@ impl Dashboard {
                     .when(compact, |title| title.flex_wrap())
                     .when(!compact, |title| title.flex_col().items_start())
                     .child(heading(name.to_owned(), if compact { 22. } else { 26. }))
-                    .child(caption(
-                        device.map_or_else(
-                            || "No recorded history".into(),
-                            |d| format!("Last reading {}", platform::summary_date(d.last_at)),
-                        ),
-                        p,
-                    )),
+                    .child(caption(last_reading, p).id("last-reading").when_some(at, |label, at| {
+                        label.tooltip(move |window, cx| Tooltip::new(platform::exact_date(at)).build(window, cx))
+                    })),
             )
             .child(
                 panel(p)
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .when(compact, |metrics| metrics.py_2())
-                    .child(battery_gauge(level, accent, p))
-                    .children(
-                        [
-                            (
-                                "Battery level",
-                                if reading
-                                    .is_some_and(|r| matches!(r.level, LiveLevel::Estimated(_)))
-                                {
-                                    format!("≈{}", percent(level))
-                                } else {
-                                    percent(level)
-                                },
-                            ),
-                            (
-                                if charging {
-                                    "Estimated time to full"
-                                } else {
-                                    "Estimated time remaining"
-                                },
-                                eta.unwrap_or_else(|| "—".into()),
-                            ),
-                            (
-                                if charging {
-                                    "Charge rate"
-                                } else {
-                                    "Discharge rate"
-                                },
-                                estimate.map_or_else(|| "—".into(), |fit| fit.rate_label()),
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (label, value))| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(i != 0, |metric| {
-                                    metric.pl_3().border_l_1().border_color(p.border)
-                                })
-                                .child(caption(label, p))
-                                .child(
-                                    heading(
-                                        value,
-                                        if i == 0 {
-                                            34.
-                                        } else if compact {
-                                            22.
-                                        } else {
-                                            25.
-                                        },
-                                    )
-                                    .line_height(px(if compact { 32. } else { 37. }))
-                                    .when(i == 0, |value| value.text_color(accent)),
-                                )
-                                .when(i == 0, |metric| {
-                                    metric.child(caption(
-                                        battery_state.unwrap_or(
-                                            if device.is_some_and(|d| !d.online)
-                                                && reading.is_none()
-                                            {
-                                                "Offline"
-                                            } else {
-                                                "No trend"
-                                            },
-                                        ),
-                                        p,
-                                    ))
-                                })
-                        }),
-                    ),
+                    .when(compact, |metrics| metrics.py_1())
+                    .children([
+                        ("Time online", recorded.map(|i| human_duration(snapshot.charts[i].online_seconds)),
+                            device.map(|d| format!("{} readings in this range", d.points.len()))),
+                        (if charging { "Time to full" } else { "Time remaining" }, eta,
+                            endpoint.map(|end| format!("{} around {}", if charging { "Full" } else { "Empty" }, platform::summary_date(end)))),
+                        (if charging { "Charge rate" } else { "Discharge rate" }, estimate.map(|fit| fit.rate_label()),
+                            estimate.map(|fit| format!("Since {}", platform::summary_date(fit.start_at)))),
+                    ].into_iter().enumerate().map(|(i, (label, value, detail))| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(i != 0, |metric| metric.pl_3().border_l_1().border_color(p.border))
+                            .child(caption(label, p))
+                            .child(heading(value.unwrap_or_else(|| "—".into()), if compact { 17. } else { 21. })
+                                .id(("history-metric", i))
+                                .font_family("Consolas")
+                                .line_height(px(if compact { 22. } else { 28. }))
+                                .when(i == 2, |value| value.tooltip(|window, cx| {
+                                    Tooltip::new("Change in battery percentage points per unit of time.").build(window, cx)
+                                })))
+                            .child(caption(detail.unwrap_or_else(|| " ".into()), p).truncate())
+                    })),
             )
     }
-
     fn trend(
         &mut self,
         snapshot: &Arc<Snapshot>,
@@ -748,7 +718,10 @@ impl Dashboard {
         let chart = cx.weak_entity();
         let state = &self.history;
         type DisplayOption = (&'static str, bool, fn(&mut State));
-        let display_options: [DisplayOption; 4] = [
+        let display_options: [DisplayOption; 5] = [
+            ("Fit Y-axis to data", state.fit_levels, |s| {
+                s.fit_levels = !s.fit_levels
+            }),
             ("Sample markers", !state.hide_markers, |s| {
                 s.hide_markers = !s.hide_markers
             }),
@@ -774,9 +747,8 @@ impl Dashboard {
         };
         let can_reset_zoom = state.zoom.is_some();
         let forecasts = state.forecast_enabled.then_some(state.forecasts);
-        let view_menu = button("chart-view", "View ▾", p, false, true).dropdown_menu_with_anchor(
-            gpui::Corner::TopRight,
-            move |mut menu, _, _| {
+        let view_menu = button("chart-view", "Chart view ▾", p, false, true)
+            .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |mut menu, _, _| {
                 let item = |label, checked, change: fn(&mut State)| {
                     let chart = chart.clone();
                     chart_menu_item(label, checked, p).on_click(move |_, _, cx| {
@@ -815,8 +787,7 @@ impl Dashboard {
                     }
                 }
                 menu
-            },
-        );
+            });
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -880,7 +851,33 @@ impl Dashboard {
                     }))
                     .when(show_forecast_legend, |legend| {
                         legend.child(caption("Dashed · Forecast", p))
-                    }),
+                    })
+                    .when(!state.hide_charging, |legend| {
+                        legend.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().size(px(9.)).bg(charging_color(p).opacity(0.35)))
+                                .child(caption("Charging", p)),
+                        )
+                    })
+                    .when(
+                        visible.iter().any(|&i| {
+                            state.focused.as_deref()
+                                == Some(snapshot.data.devices[i].identity.as_str())
+                        }),
+                        |legend| {
+                            legend.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().size(px(9.)).bg(p.muted.opacity(0.15)))
+                                    .child(caption("Focused offline (inferred)", p)),
+                            )
+                        },
+                    ),
             )
             .child(plot)
             .when_some(interval, |view, interval| {
@@ -1183,67 +1180,9 @@ fn chart_menu_item(label: &'static str, checked: Option<bool>, p: Colors) -> Pop
     })
 }
 
-fn battery_gauge(level: Option<u8>, accent: Hsla, p: Colors) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let center = bounds.center();
-            let r = px(27.);
-            window.paint_quad(quad(
-                Bounds::new(center - point(r, r), size(r * 2., r * 2.)),
-                r,
-                p.surface,
-                px(3.),
-                p.border,
-                gpui::BorderStyle::Solid,
-            ));
-            if let Some(level) = level.filter(|level| *level > 0) {
-                let mut arc = PathBuilder::stroke(px(3.));
-                let segments = (usize::from(level) / 2).max(2);
-                for i in 0..=segments {
-                    let angle = std::f32::consts::TAU * i as f32 / segments as f32
-                        * f32::from(level)
-                        / 100.;
-                    let pos = center + point(px(25.5 * angle.sin()), px(-25.5 * angle.cos()));
-                    if i == 0 {
-                        arc.move_to(pos);
-                    } else {
-                        arc.line_to(pos);
-                    }
-                }
-                if let Ok(path) = arc.build() {
-                    window.paint_path(path, accent);
-                }
-            }
-
-            let origin = center - point(px(11.), px(6.));
-            window.paint_quad(quad(
-                Bounds::new(origin, size(px(20.), px(12.))),
-                px(2.),
-                p.surface,
-                px(1.),
-                accent,
-                gpui::BorderStyle::Solid,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(origin + point(px(20.), px(4.)), size(px(2.), px(4.))),
-                accent,
-            ));
-            if let Some(level) = level.filter(|level| *level > 0) {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        origin + point(px(2.), px(2.)),
-                        size(px(16. * f32::from(level) / 100.), px(8.)),
-                    ),
-                    accent,
-                ));
-            }
-        },
-    )
-    .size(px(58.))
-    .flex_none()
+fn charging_color(p: Colors) -> Hsla {
+    rgb(if p.dark { 0xe1b85a } else { 0x80530a }).into()
 }
-
 fn device_icon(identity: &str, name: &str, dark: bool) -> Option<Arc<RenderImage>> {
     static ICONS: LazyLock<[[Arc<RenderImage>; 2]; 3]> = LazyLock::new(|| {
         let bytes: [&[u8]; 3] = [

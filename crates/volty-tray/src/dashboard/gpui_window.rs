@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    menu::{DropdownMenu, PopupMenuItem},
     Disableable, Root, Theme, ThemeMode,
 };
 
@@ -168,6 +169,22 @@ pub(super) fn open(
                             {
                                 break;
                             }
+                        }
+                    })
+                    .detach();
+                    cx.spawn_in(window, async move |weak, cx| loop {
+                        gpui::Timer::after(std::time::Duration::from_secs(60)).await;
+                        if cx
+                            .update(|_, cx| {
+                                weak.update(cx, |this, cx| {
+                                    if this.page == Page::History {
+                                        cx.notify();
+                                    }
+                                })
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
                     })
                     .detach();
@@ -424,6 +441,7 @@ impl Render for Dashboard {
             .text_color(palette.text)
             .font_family(UI_FONT_FAMILY)
             .text_size(px(13.));
+        let more = cx.weak_entity();
         let header = div()
             .flex()
             .flex_none()
@@ -450,7 +468,6 @@ impl Render for Dashboard {
                         (Page::History, "Battery history"),
                         (Page::Manage, "Manage data"),
                         (Page::Settings, "Settings"),
-                        (Page::About, "About"),
                     ]
                     .into_iter()
                     .filter(|(page, _)| page.is_available())
@@ -515,6 +532,21 @@ impl Render for Dashboard {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
+            .when(!self.typography, |header| {
+                header.child(
+                    button("header-more", "More ▾", palette, false, true)
+                        .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |menu, _, _| {
+                            let dashboard = more.clone();
+                            menu.item(PopupMenuItem::new("About Volty").on_click(
+                                move |_, window, cx| {
+                                    let _ = dashboard.update(cx, |this, cx| {
+                                        this.navigate(Page::About, window, cx)
+                                    });
+                                },
+                            ))
+                        }),
+                )
+            })
             .children(
                 [
                     ("minimize", "\u{e921}", WindowControlArea::Min),
