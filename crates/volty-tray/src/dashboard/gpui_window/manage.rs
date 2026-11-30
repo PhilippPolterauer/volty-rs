@@ -1,6 +1,4 @@
-use std::{collections::BTreeSet, ptr, sync::LazyLock};
-
-use windows_sys::Win32::Globalization::{GetLocaleInfoEx, GetNumberFormatEx, LOCALE_SDECIMAL};
+use std::collections::BTreeSet;
 
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, Entity, FontWeight, Window};
 use gpui_component::{
@@ -220,7 +218,7 @@ impl Dashboard {
                                     .child(device.name.clone()),
                             )
                             .child(
-                                caption(grouped_integer(device.samples), p)
+                                caption(platform::grouped_integer(device.samples), p)
                                     .w(px(READINGS_WIDTH))
                                     .text_right(),
                             )
@@ -545,8 +543,8 @@ impl Dashboard {
                         .child(caption(
                             format!(
                                 "{} recorded readings · {} devices",
-                                grouped_integer(total),
-                                grouped_integer(inventory.len() as u64)
+                                platform::grouped_integer(total),
+                                platform::grouped_integer(inventory.len() as u64)
                             ),
                             p,
                         )),
@@ -635,43 +633,4 @@ impl Dashboard {
                     ),
             )
     }
-}
-
-fn grouped_integer(value: u64) -> String {
-    static DECIMAL_SEPARATOR: LazyLock<Vec<u16>> = LazyLock::new(|| {
-        let mut buffer = [0; 8];
-        // The null locale name selects the current Windows user's formatting settings.
-        let len = unsafe {
-            GetLocaleInfoEx(
-                ptr::null(),
-                LOCALE_SDECIMAL,
-                buffer.as_mut_ptr(),
-                buffer.len() as i32,
-            )
-        };
-        buffer[..len.saturating_sub(1).max(0) as usize].to_vec()
-    });
-    let plain = value.to_string();
-    let input = crate::win32::to_wide(&plain);
-    let mut output = [0; 128];
-    // Both slices stay valid through this synchronous Windows formatting call.
-    let len = unsafe {
-        GetNumberFormatEx(
-            ptr::null(),
-            0,
-            input.as_ptr(),
-            ptr::null(),
-            output.as_mut_ptr(),
-            output.len() as i32,
-        )
-    };
-    if len <= 1 || DECIMAL_SEPARATOR.is_empty() {
-        return plain;
-    }
-    let output = &output[..len as usize - 1];
-    let end = output
-        .windows(DECIMAL_SEPARATOR.len())
-        .rposition(|part| part == *DECIMAL_SEPARATOR)
-        .unwrap_or(output.len());
-    String::from_utf16_lossy(&output[..end])
 }

@@ -17,7 +17,6 @@ use gpui_component::{
 use crate::config::AppTheme;
 
 use super::{
-    design::Palette,
     live::LiveDevice,
     management::DashboardBackend,
     window::{
@@ -26,6 +25,8 @@ use super::{
         Page, WINDOW_TITLE,
     },
 };
+
+const UI_FONT_FAMILY: &str = "Verdana";
 
 pub(super) struct Preview {
     pub(super) theme: AppTheme,
@@ -42,6 +43,9 @@ pub(super) fn open(
     dimensions: Option<[u32; 2]>,
     preview: Option<Preview>,
 ) -> Result<(), Box<dyn Error>> {
+    if !page.is_available() {
+        return Err("This page requires the battery dashboard.".into());
+    }
     let (wake, events) = async_channel::bounded(1);
     let wake = move || {
         let _ = wake.try_send(());
@@ -74,23 +78,25 @@ pub(super) fn open(
         pixel.0.swap(0, 2);
     }
     let brand = Arc::new(RenderImage::new(vec![image::Frame::new(brand)]));
-    let [width, height] = dimensions.unwrap_or(if typography { [700, 460] } else { [1240, 960] });
+    let [width, height] = dimensions.unwrap_or(if typography { [900, 835] } else { [1240, 960] });
     let open_result = Rc::new(RefCell::new(None));
     let result = Rc::clone(&open_result);
     Application::new().run(move |cx| {
         gpui_component::init(cx);
-        let fonts: [&[u8]; 3] = [
-            include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
-            include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
-            include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
-        ];
-        if let Err(error) = cx
-            .text_system()
-            .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
-        {
-            *result.borrow_mut() = Some(error);
-            cx.quit();
-            return;
+        if typography {
+            let fonts: [&[u8]; 3] = [
+                include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+                include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+                include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+            ];
+            if let Err(error) = cx
+                .text_system()
+                .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
+            {
+                *result.borrow_mut() = Some(error);
+                cx.quit();
+                return;
+            }
         }
         let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
         let opened = cx.open_window(
@@ -99,7 +105,7 @@ pub(super) fn open(
                     appears_transparent: true,
                     title: Some(
                         if fixture {
-                            "Volty GPUI Preview (Loading)"
+                            "Volty UI Preview (Loading)"
                         } else {
                             WINDOW_TITLE
                         }
@@ -360,7 +366,10 @@ impl Dashboard {
         );
         let palette = Colors::new(dark);
         let theme = Theme::global_mut(cx);
+        theme.font_family = UI_FONT_FAMILY.into();
         theme.colors.primary = palette.accent;
+        theme.colors.popover = palette.canvas;
+        theme.colors.popover_foreground = palette.text;
         theme.colors.switch = palette.border;
         theme.colors.switch_thumb = if dark {
             palette.canvas
@@ -405,7 +414,7 @@ impl Render for Dashboard {
                     _ => "Dashboard",
                 }
             };
-            window.set_window_title(&format!("Volty GPUI Preview — {page}"));
+            window.set_window_title(&format!("Volty UI Preview — {page}"));
         }
         let root = div()
             .flex()
@@ -413,8 +422,8 @@ impl Render for Dashboard {
             .size_full()
             .bg(palette.canvas)
             .text_color(palette.text)
-            .font_family("Inter")
-            .text_size(px(14.));
+            .font_family(UI_FONT_FAMILY)
+            .text_size(px(13.));
         let header = div()
             .flex()
             .flex_none()
@@ -444,13 +453,15 @@ impl Render for Dashboard {
                         (Page::About, "About"),
                     ]
                     .into_iter()
+                    .filter(|(page, _)| page.is_available())
                     .map(|(page, label)| {
                         let active = self.page == page;
                         div()
                             .id(label)
                             .group("navigation-tab")
                             .relative()
-                            .py_2()
+                            .mx_1()
+                            .h_full()
                             .child(
                                 Button::new(label)
                                     .custom(
@@ -459,8 +470,9 @@ impl Render for Dashboard {
                                             .active(palette.raised),
                                     )
                                     .border_0()
-                                    .h(px(32.))
-                                    .px_3()
+                                    .rounded_none()
+                                    .h_full()
+                                    .px_2()
                                     .child(
                                         div()
                                             .id("label")
@@ -489,8 +501,8 @@ impl Render for Dashboard {
                                     div()
                                         .absolute()
                                         .bottom_0()
-                                        .left_1()
-                                        .right_1()
+                                        .left_0()
+                                        .right_0()
                                         .h(px(2.))
                                         .rounded_full()
                                         .bg(palette.accent),
@@ -592,27 +604,28 @@ struct Colors {
 
 impl Colors {
     fn new(dark: bool) -> Self {
-        let p = Palette::standard(dark);
         let color = |[r, g, b]: [u8; 3]| rgb(u32::from_be_bytes([0, r, g, b])).into();
-        let (canvas, surface, raised, border, text, muted, accent) = if dark {
+        let (canvas, surface, raised, border, text, muted, accent, danger) = if dark {
             (
                 [22, 27, 36],
                 [30, 37, 48],
                 [37, 48, 60],
                 [48, 59, 72],
                 [237, 242, 248],
-                [170, 184, 200],
+                [192, 203, 215],
                 [73, 198, 228],
+                [0xFF, 0x99, 0xA4],
             )
         } else {
             (
-                p.canvas,
-                p.surface,
-                p.raised,
-                p.border,
-                p.text,
-                p.secondary,
-                p.accent,
+                [0xF3; 3],
+                [0xFF; 3],
+                [0xF8; 3],
+                [0xD7; 3],
+                [0x1A; 3],
+                [68, 74, 81],
+                [0x00, 0x63, 0x95],
+                [0xA4, 0x26, 0x37],
             )
         };
         Self {
@@ -623,7 +636,7 @@ impl Colors {
             text: color(text),
             muted: color(muted),
             accent: color(accent),
-            danger: color(p.destructive),
+            danger: color(danger),
             dark,
         }
     }
@@ -655,7 +668,7 @@ fn button(
         })
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .child(label.into()),
         )
@@ -721,7 +734,7 @@ fn heading(label: impl Into<gpui::SharedString>, size: f32) -> Div {
 
 fn caption(label: impl Into<gpui::SharedString>, p: Colors) -> Div {
     div()
-        .text_size(px(13.))
+        .text_size(px(12.))
         .text_color(p.muted)
         .child(label.into())
 }
@@ -749,46 +762,152 @@ fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Das
 }
 
 fn typography(p: Colors) -> Div {
-    div()
-        .p_6()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(heading("Small text", 22.))
-        .child(div().flex().gap_6().children([12., 13.].map(|size| {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(heading(format!("{size:.0} pt"), 16.))
-                .children(
-                    [
-                        ("Regular", FontWeight::NORMAL),
-                        ("Medium", FontWeight::MEDIUM),
-                    ]
-                    .map(|(label, weight)| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(heading(label, 14.))
-                            .children(
-                                [
-                                    "100%     75%     50%     25%     0%",
-                                    "23 Nov     24 Nov     25 Nov",
-                                    "Studio headset · 65% · Online",
-                                    "At cursor · 2026-11-25 14:36:06",
-                                ]
-                                .map(|sample| {
-                                    div()
-                                        .text_color(p.muted)
-                                        .text_size(px(size))
-                                        .font_weight(weight)
-                                        .child(sample)
-                                }),
-                            )
-                    }),
-                )
-        })))
+    let segoe = "Segoe UI";
+    let variants = [
+        (
+            "A",
+            segoe,
+            "Previous · 12 px regular",
+            12.,
+            FontWeight::NORMAL,
+            p.muted,
+        ),
+        (
+            "B",
+            segoe,
+            "Higher contrast · 12 px regular",
+            12.,
+            FontWeight::NORMAL,
+            p.text,
+        ),
+        (
+            "C",
+            segoe,
+            "Heavier · 12 px semibold",
+            12.,
+            FontWeight::SEMIBOLD,
+            p.muted,
+        ),
+        (
+            "D",
+            segoe,
+            "Larger · 13 px regular",
+            13.,
+            FontWeight::NORMAL,
+            p.muted,
+        ),
+        (
+            "E",
+            "Tahoma",
+            "12 px regular",
+            12.,
+            FontWeight::NORMAL,
+            p.muted,
+        ),
+        (
+            "F",
+            UI_FONT_FAMILY,
+            "Current · 12 px regular",
+            12.,
+            FontWeight::NORMAL,
+            p.muted,
+        ),
+        (
+            "G",
+            "Calibri",
+            "12 px regular",
+            12.,
+            FontWeight::NORMAL,
+            p.muted,
+        ),
+        (
+            "H",
+            "Inter",
+            "12 px regular",
+            12.,
+            FontWeight::NORMAL,
+            p.muted,
+        ),
+    ];
+    div().flex_1().min_h_0().child(
+        div()
+            .id("typography-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(heading("Typography comparison", 22.))
+                    .children(variants.chunks(2).map(|row| {
+                        div().flex().gap_3().children(row.iter().map(
+                            |&(id, family, treatment, size, weight, color)| {
+                                panel(p)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(heading(format!("{id} · {family}"), 14.))
+                                            .child(caption(treatment, p)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .font_family(family)
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .justify_between()
+                                                    .child(heading("Battery trend", 17.))
+                                                    .child(
+                                                        heading("52%", 24.).text_color(p.accent),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .justify_between()
+                                                    .text_color(color)
+                                                    .text_size(px(size))
+                                                    .font_weight(weight)
+                                                    .children(["100%", "75%", "50%", "25%", "0%"]),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .justify_between()
+                                                    .text_color(color)
+                                                    .text_size(px(size))
+                                                    .font_weight(weight)
+                                                    .children([
+                                                        "24 Nov", "26 Nov", "28 Nov", "30 Nov",
+                                                    ]),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .justify_between()
+                                                    .text_color(color)
+                                                    .text_size(px(size))
+                                                    .font_weight(weight)
+                                                    .children([
+                                                        "Studio headset",
+                                                        "52% · Stale (26 Nov, 08:40)",
+                                                    ]),
+                                            ),
+                                    )
+                            },
+                        ))
+                    })),
+            ),
+    )
 }

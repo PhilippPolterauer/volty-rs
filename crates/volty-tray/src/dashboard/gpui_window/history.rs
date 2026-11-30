@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     scroll::{Scrollbar, ScrollbarShow},
     switch::Switch,
 };
@@ -23,9 +24,9 @@ use crate::dashboard::{
     live::{LiveDevice, LiveLevel},
     model::{DashboardData, DashboardPoint, SECONDS_PER_DAY},
     window::{
-        analytics::{forecast_available, Export},
-        chart::{voltage, TimeRange, FORECAST_NAMES},
+        chart::{forecast_available, voltage, TimeRange, FORECAST_NAMES},
         platform,
+        worker::Export,
     },
 };
 
@@ -48,7 +49,6 @@ pub(super) struct State {
     hide_markers: bool,
     show_devices_in_short_window: bool,
     cadence: Vec<Option<i64>>,
-    show_view_options: bool,
     hide_charging: bool,
     hide_thresholds: bool,
     bridge_gaps: bool,
@@ -724,12 +724,84 @@ impl Dashboard {
         let interval = self.history.selection;
         let show_forecast_legend =
             self.history.forecast_enabled && self.history.forecasts.iter().any(|on| *on);
+        let chart = cx.weak_entity();
+        let state = &self.history;
+        type DisplayOption = (&'static str, bool, fn(&mut State));
+        let display_options: [DisplayOption; 4] = [
+            ("Sample markers", !state.hide_markers, |s| {
+                s.hide_markers = !s.hide_markers
+            }),
+            ("Dotted short gaps", state.bridge_gaps, |s| {
+                s.bridge_gaps = !s.bridge_gaps
+            }),
+            ("Alert thresholds", !state.hide_thresholds, |s| {
+                s.hide_thresholds = !s.hide_thresholds
+            }),
+            ("Charging bands", !state.hide_charging, |s| {
+                s.hide_charging = !s.hide_charging
+            }),
+        ];
+        let expand_label = if state.expanded {
+            "Fit chart height"
+        } else {
+            "Expand chart"
+        };
+        let select_label = if state.selecting {
+            "Stop selecting range"
+        } else {
+            "Select time range"
+        };
+        let can_reset_zoom = state.zoom.is_some();
+        let forecasts = state.forecast_enabled.then_some(state.forecasts);
+        let view_menu = button("chart-view", "View ▾", p, false, true).dropdown_menu_with_anchor(
+            gpui::Corner::TopRight,
+            move |mut menu, _, _| {
+                let item = |label, checked, change: fn(&mut State)| {
+                    let chart = chart.clone();
+                    chart_menu_item(label, checked, p).on_click(move |_, _, cx| {
+                        let _ = chart.update(cx, |this, cx| {
+                            change(&mut this.history);
+                            cx.notify();
+                        });
+                    })
+                };
+                for (label, checked, change) in display_options {
+                    menu = menu.item(item(label, Some(checked), change));
+                }
+
+                menu = menu
+                    .separator()
+                    .item(item(expand_label, None, |s| s.expanded = !s.expanded))
+                    .item(item(select_label, None, |s| s.selecting = !s.selecting));
+                if can_reset_zoom {
+                    menu = menu.item(item("Reset zoom", None, |s| s.zoom = None));
+                }
+
+                if let Some(forecasts) = forecasts {
+                    menu = menu.separator().label("Forecast lines");
+                    for (index, (label, checked)) in
+                        FORECAST_NAMES.into_iter().zip(forecasts).enumerate()
+                    {
+                        let chart = chart.clone();
+                        menu = menu.item(chart_menu_item(label, Some(checked), p).on_click(
+                            move |_, _, cx| {
+                                let _ = chart.update(cx, |this, cx| {
+                                    this.history.forecasts[index] = !this.history.forecasts[index];
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                }
+                menu
+            },
+        );
         let toolbar = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(heading("Battery trend", 18.).flex_1().min_w(px(110.)))
+            .child(heading("Battery trend", 17.).flex_1().min_w(px(110.)))
             .child(super::segmented(p).children(
                 [(1, "24h"), (7, "7d"), (30, "30d"), (u32::MAX, "All")].map(|(days, label)| {
                     super::segment(format!("days-{days}"), label, p, self.days == days, true)
@@ -764,19 +836,7 @@ impl Dashboard {
                             })),
                     ),
             )
-            .child(
-                button(
-                    "chart-view",
-                    "View ▾",
-                    p,
-                    self.history.show_view_options,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.history.show_view_options = !this.history.show_view_options;
-                    cx.notify();
-                })),
-            );
+            .child(view_menu);
         let plot = self.plot_element(snapshot, &visible, viewport, p, window, cx);
         panel(p)
             .relative()
@@ -846,71 +906,6 @@ impl Dashboard {
                                     )
                                 }),
                         ),
-                )
-            })
-            .when(self.history.show_view_options, |div| {
-                div.child(
-                    panel(p)
-                        .absolute()
-                        .right_3()
-                        .top(px(48.))
-                        .w(px(210.))
-                        .gap_1()
-                        .children(
-                            [
-                                ("Charging", !self.history.hide_charging),
-                                ("Thresholds", !self.history.hide_thresholds),
-                                ("Short-gap dots", self.history.bridge_gaps),
-                                ("Expand chart", self.history.expanded),
-                                ("Select range", self.history.selecting),
-                                ("Reset zoom", false),
-                                ("Sample markers", !self.history.hide_markers),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (label, selected))| {
-                                button(format!("view-{i}"), label, p, selected, true).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        match i {
-                                            0 => {
-                                                this.history.hide_charging =
-                                                    !this.history.hide_charging
-                                            }
-                                            1 => {
-                                                this.history.hide_thresholds =
-                                                    !this.history.hide_thresholds
-                                            }
-                                            2 => {
-                                                this.history.bridge_gaps = !this.history.bridge_gaps
-                                            }
-                                            3 => this.history.expanded = !this.history.expanded,
-                                            4 => this.history.selecting = !this.history.selecting,
-                                            5 => this.history.zoom = None,
-                                            _ => {
-                                                this.history.hide_markers =
-                                                    !this.history.hide_markers
-                                            }
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                            }),
-                        )
-                        .children(FORECAST_NAMES.into_iter().enumerate().map(|(i, label)| {
-                            button(
-                                format!("forecast-{i}"),
-                                label,
-                                p,
-                                self.history.forecasts[i],
-                                self.history.forecast_enabled,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.history.forecasts[i] = !this.history.forecasts[i];
-                                    cx.notify();
-                                },
-                            ))
-                        })),
                 )
             })
     }
@@ -1155,6 +1150,21 @@ impl Dashboard {
         .detach();
         cx.notify();
     }
+}
+
+fn chart_menu_item(label: &'static str, checked: Option<bool>, p: Colors) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                caption(if checked == Some(true) { "✓" } else { "" }, p)
+                    .w(px(12.))
+                    .text_color(p.accent),
+            )
+            .child(caption(label, p).text_color(p.text))
+    })
 }
 
 fn battery_gauge(level: Option<u8>, accent: Hsla, p: Colors) -> impl IntoElement {

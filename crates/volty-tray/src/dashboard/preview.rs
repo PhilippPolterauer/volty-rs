@@ -1,6 +1,4 @@
-//! Disposable fixtures for iterating on the native renderers.
-
-pub(super) mod frames;
+//! Disposable fixtures for iterating on the native dashboard.
 
 use std::{
     error::Error,
@@ -9,8 +7,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use eframe::egui::{FontId, Frame, RichText, Ui};
-
 use crate::{
     config::AppTheme,
     history::{unix_now, HistoryStore},
@@ -18,6 +14,7 @@ use crate::{
 };
 
 use super::{
+    gpui_window::{self, Preview},
     live::{LiveDevice, LiveLevel, LiveReading},
     management::DashboardBackend,
     window,
@@ -25,8 +22,7 @@ use super::{
 
 const USAGE: &str =
     "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about|typography]
-                       [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty] [--renderer egui|gpui]
-                       [--frame-directory PATH [--frames COUNT] [--frame-motion idle|chart-hover|chart-hold]]";
+                       [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
@@ -44,10 +40,6 @@ struct Options {
     theme: AppTheme,
     size: Option<[u32; 2]>,
     empty: bool,
-    frame_directory: Option<PathBuf>,
-    frame_count: usize,
-    frame_motion: frames::Motion,
-    gpui: bool,
 }
 
 impl Options {
@@ -74,12 +66,7 @@ impl Options {
             theme: AppTheme::Dark,
             size: None,
             empty: false,
-            frame_directory: None,
-            frame_count: 10,
-            frame_motion: frames::Motion::Idle,
-            gpui: false,
         };
-        let mut frame_options = false;
         while let Some(arg) = args.next() {
             match arg {
                 "--empty" => options.empty = true,
@@ -90,62 +77,11 @@ impl Options {
                         .ok_or_else(|| invalid("Theme must be dark, light, or system"))?
                 }
                 "--size" => options.size = Some(parse_size(args.next().unwrap_or_default())?),
-                "--renderer" => {
-                    options.gpui = match args.next() {
-                        Some("egui") => false,
-                        Some("gpui") => true,
-                        _ => return Err(invalid("Renderer must be egui or gpui")),
-                    };
-                }
-                "--frame-directory" => {
-                    options.frame_directory = Some(PathBuf::from(
-                        args.next()
-                            .filter(|path| !path.is_empty() && !path.starts_with("--"))
-                            .ok_or_else(|| invalid("Expected a frame directory path"))?,
-                    ));
-                }
-                "--frames" => {
-                    frame_options = true;
-                    options.frame_count = args
-                        .next()
-                        .and_then(|count| count.parse().ok())
-                        .filter(|count| (2..=60).contains(count))
-                        .ok_or_else(|| invalid("Frame count must be between 2 and 60"))?;
-                }
-                "--frame-motion" => {
-                    frame_options = true;
-                    options.frame_motion = match args.next() {
-                        Some("idle") => frames::Motion::Idle,
-                        Some("chart-hover") => frames::Motion::ChartHover,
-                        Some("chart-hold") => frames::Motion::ChartHold,
-                        _ => {
-                            return Err(invalid(
-                                "Frame motion must be idle, chart-hover, or chart-hold",
-                            ))
-                        }
-                    };
-                }
                 value => return Err(invalid(format!("Unknown preview option {value:?}"))),
             }
         }
         if options.empty && options.view == View::Cleanup {
             return Err(invalid("The cleanup preview requires sample history"));
-        }
-        if frame_options && options.frame_directory.is_none() {
-            return Err(invalid("Frame options require --frame-directory"));
-        }
-        if options.frame_motion != frames::Motion::Idle
-            && (options.empty || options.view != View::History)
-        {
-            return Err(invalid(
-                "Chart hover requires the History preview with sample data",
-            ));
-        }
-        if options.gpui && !cfg!(feature = "gpui-dashboard") {
-            return Err(invalid("Build with the gpui-dashboard feature"));
-        }
-        if options.gpui && options.frame_directory.is_some() {
-            return Err(invalid("Framebuffer sequences require the egui preview"));
         }
         Ok(options)
     }
@@ -173,9 +109,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let options = Options::parse(args)?;
-    if let Some(directory) = &options.frame_directory {
-        fs::create_dir(directory)?;
-    }
     let profile = Profile::create()?;
     let live = seed(
         &profile.0,
@@ -183,81 +116,19 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         options.empty || options.view == View::Typography,
     )?;
     let backend = DashboardBackend::preview(profile.0.clone());
-    #[cfg(feature = "gpui-dashboard")]
-    if options.gpui {
-        return super::gpui_window::open(
-            backend,
-            super::DEFAULT_DAYS,
-            options.view.page(),
-            options.size,
-            Some(super::gpui_window::Preview {
-                theme: options.theme,
-                live,
-                cleanup: options.view == View::Cleanup,
-                invalid_settings: options.view == View::InvalidSettings,
-                typography: options.view == View::Typography,
-            }),
-        );
-    }
-    let capture = options
-        .frame_directory
-        .as_ref()
-        .map(|_| frames::Capture::new(options.frame_count, options.frame_motion));
-    window::open_dashboard_window(
+    gpui_window::open(
         backend,
         super::DEFAULT_DAYS,
-        window::WindowOptions {
-            size: options
-                .size
-                .or((options.view == View::Typography).then_some([700, 460])),
-            page: options.view.page(),
-            preview: Some(window::PreviewOptions {
-                theme: options.theme,
-                live,
-                cleanup: options.view == View::Cleanup,
-                invalid_settings: options.view == View::InvalidSettings,
-                capture: capture.clone(),
-                typography: options.view == View::Typography,
-            }),
-        },
-    )?;
-    if let Some((capture, directory)) = capture.zip(options.frame_directory) {
-        capture.save(&directory)?;
-    }
-    Ok(())
-}
-
-pub(super) fn typography(ui: &mut Ui) {
-    use super::design::{heading, medium};
-
-    Frame::new()
-        .fill(ui.visuals().window_fill)
-        .inner_margin(24)
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.label(heading("Small text", 22.0));
-            ui.add_space(8.0);
-            ui.columns(2, |columns| {
-                for (column, size) in columns.iter_mut().zip([12.0, 13.0]) {
-                    column.label(heading(format!("{size:.0} pt"), 16.0));
-                    for (weight, font) in [
-                        ("Regular", FontId::proportional(size)),
-                        ("Medium", medium(size)),
-                    ] {
-                        column.add_space(8.0);
-                        column.label(heading(weight, 14.0));
-                        for sample in [
-                            "100%     75%     50%     25%     0%",
-                            "23 Nov     24 Nov     25 Nov",
-                            "Studio headset · 65% · Online",
-                            "At cursor · 2026-11-25 14:36:06",
-                        ] {
-                            column.label(RichText::new(sample).font(font.clone()).weak());
-                        }
-                    }
-                }
-            });
-        });
+        options.view.page(),
+        options.size,
+        Some(Preview {
+            theme: options.theme,
+            live,
+            cleanup: options.view == View::Cleanup,
+            invalid_settings: options.view == View::InvalidSettings,
+            typography: options.view == View::Typography,
+        }),
+    )
 }
 
 impl View {

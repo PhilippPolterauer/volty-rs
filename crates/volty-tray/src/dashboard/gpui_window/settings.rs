@@ -231,7 +231,6 @@ impl Dashboard {
                         Ok(data) => {
                             self.settings.install(data, window, cx);
                             self.theme = self.settings.theme().unwrap_or(self.theme);
-                            self.status = Some(Ok("Settings saved.".into()));
                             self.refresh();
                             if let Some(destination) = destination {
                                 self.leave_settings(destination, window, cx);

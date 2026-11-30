@@ -1,6 +1,5 @@
 use std::{io, ptr, sync::OnceLock};
 
-use eframe::egui::IconData;
 use windows_sys::Win32::{
     Foundation::HINSTANCE,
     System::LibraryLoader::GetModuleHandleW,
@@ -77,16 +76,6 @@ pub fn class_icons(instance: HINSTANCE) -> io::Result<(HICON, HICON)> {
     let small_icon = load_application_icon(instance, small.max(small_height))?;
     let large_icon = load_application_icon(instance, large.max(large_height))?;
     Ok((small_icon, large_icon))
-}
-
-pub fn dashboard_icon() -> Result<IconData, image::ImageError> {
-    let image = image::load_from_memory(FAVICON_PNG)?.into_rgba8();
-    let (width, height) = image.dimensions();
-    Ok(IconData {
-        rgba: image.into_raw(),
-        width,
-        height,
-    })
 }
 
 pub fn show_message_box(text: &str, title: &str, style: u32) -> i32 {

@@ -10,6 +10,7 @@ use crate::dashboard::{
     window::chart::nearest,
 };
 
+use super::super::UI_FONT_FAMILY;
 use super::{
     forecast_available, platform, series_color, ChartViewport, Colors, Dashboard, Snapshot,
     TimeRange,
@@ -768,8 +769,8 @@ fn text_at(
     let runs = [TextRun {
         len: text.len(),
         font: gpui::Font {
-            weight: FontWeight::MEDIUM,
-            ..font("Inter")
+            weight: FontWeight::NORMAL,
+            ..font(UI_FONT_FAMILY)
         },
         color,
         background_color: None,
@@ -778,7 +779,7 @@ fn text_at(
     }];
     let shaped = window
         .text_system()
-        .shape_line(text.into(), px(13.), &runs, None);
+        .shape_line(text.into(), px(12.), &runs, None);
     let _ = shaped.paint(
         point(origin.x - shaped.width * alignment, origin.y),
         px(16.),

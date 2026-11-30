@@ -6,34 +6,19 @@ param(
     [string] $View = 'History',
     [ValidateSet('Dark', 'Light', 'System')]
     [string] $Theme = 'Dark',
-    [ValidateSet('Egui', 'Gpui')]
-    [string] $Renderer = 'Egui',
     [ValidatePattern('^\d+x\d+$')]
     [string] $Size,
     [switch] $Narrow,
     [switch] $Empty,
     [switch] $NoBuild,
     [switch] $Stop,
-    [string] $Screenshot,
-    [string] $FrameDirectory,
-    [ValidateRange(2, 60)]
-    [int] $Frames = 10,
-    [ValidateSet('Idle', 'ChartHover', 'ChartHold')]
-    [string] $FrameMotion = 'Idle'
+    [string] $Screenshot
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Volty UI previews require Windows.' }
 if ($Narrow -and $Size) { throw 'Choose either -Narrow or -Size.' }
 if ($Empty -and $View -eq 'Cleanup') { throw 'The cleanup preview requires sample history.' }
-if ($Screenshot -and $FrameDirectory) { throw 'Choose either -Screenshot or -FrameDirectory.' }
-if ($FrameDirectory -and $Renderer -eq 'Gpui') { throw 'Framebuffer sequences require the egui preview.' }
-if (-not $FrameDirectory -and ($PSBoundParameters.ContainsKey('Frames') -or $PSBoundParameters.ContainsKey('FrameMotion'))) {
-    throw 'Frame options require -FrameDirectory.'
-}
-if ($FrameMotion -ne 'Idle' -and ($Empty -or $View -ne 'History')) {
-    throw 'Chart hover requires the History preview with sample data.'
-}
 if ($Size) {
     $width, $height = $Size.Split('x') | ForEach-Object { [int] $_ }
     if ($width -lt 660 -or $width -gt 3840 -or $height -lt 460 -or $height -gt 2160) {
@@ -44,7 +29,7 @@ if ($Size) {
 $workspace = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $workspace 'target'
 $previewDirectory = Join-Path $target 'ui-preview'
-$name = if ($Renderer -eq 'Gpui') { 'volty-gpui-preview' } else { 'volty-ui-preview' }
+$name = 'volty-preview'
 $executable = Join-Path $previewDirectory "$name.exe"
 
 function Stop-Preview {
@@ -67,8 +52,7 @@ if ($Stop) {
 
 if (-not $NoBuild) {
     $build = [Diagnostics.Stopwatch]::StartNew()
-    $features = if ($Renderer -eq 'Gpui') { 'ui-preview,gpui-dashboard' } else { 'ui-preview' }
-    & cargo build --manifest-path (Join-Path $workspace 'Cargo.toml') --target-dir $target --profile ui-preview --locked -p volty-tray --features $features
+    & cargo build --manifest-path (Join-Path $workspace 'Cargo.toml') --target-dir $target --profile ui-preview --locked -p volty-tray --features ui-preview
     if ($LASTEXITCODE -ne 0) { throw "Preview build failed with exit code $LASTEXITCODE." }
     Write-Host "Build finished in $($build.Elapsed.TotalSeconds.ToString('0.00')) s."
     Stop-Preview
@@ -84,45 +68,9 @@ if (-not $NoBuild) {
 $viewName = $View.ToLowerInvariant()
 if ($View -eq 'InvalidSettings') { $viewName = 'invalid-settings' }
 if ($Narrow) { $Size = '700x560' }
-$arguments = @('ui-preview', $viewName, '--theme', $Theme.ToLowerInvariant(), '--renderer', $Renderer.ToLowerInvariant())
+$arguments = @('ui-preview', $viewName, '--theme', $Theme.ToLowerInvariant())
 if ($Size) { $arguments += @('--size', $Size) }
 if ($Empty) { $arguments += '--empty' }
-
-if ($FrameDirectory) {
-    $directory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FrameDirectory)
-    if (Test-Path -LiteralPath $directory) { throw "Frame output directory already exists: $directory" }
-    $motion = switch ($FrameMotion) {
-        'ChartHover' { 'chart-hover' }
-        'ChartHold' { 'chart-hold' }
-        'Idle' { 'idle' }
-    }
-    $arguments += @('--frame-directory', $directory, '--frames', "$Frames", '--frame-motion', $motion)
-    $startInfo = [Diagnostics.ProcessStartInfo]::new($executable)
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    foreach ($argument in $arguments) { $startInfo.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::Start($startInfo)
-    try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        Write-Host "Capturing $Frames $View frames (PID $($process.Id))."
-        if (-not $process.WaitForExit(60000)) {
-            $process.Kill()
-            throw 'Timed out waiting for the frame capture.'
-        }
-        if ($process.ExitCode -ne 0) {
-            throw "Frame capture failed with exit code $($process.ExitCode). $($stderr.GetAwaiter().GetResult().Trim())"
-        }
-        $output = $stdout.GetAwaiter().GetResult().Trim()
-        if ($output) { Write-Host $output }
-        $report = Join-Path $directory 'index.html'
-        if (-not (Test-Path -LiteralPath $report -PathType Leaf)) { throw 'Frame capture report is missing.' }
-        Write-Output $report
-    } finally {
-        $process.Dispose()
-    }
-    return
-}
 
 $launch = [Diagnostics.Stopwatch]::StartNew()
 $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Normal -PassThru
@@ -153,7 +101,7 @@ public static class VoltyUiPreviewCapture
 }
 
 $caption = if ($View -in @('Settings', 'InvalidSettings')) { ' Settings' } elseif ($View -in @('About', 'Typography')) { " $View" } else { ' Dashboard' }
-$titlePrefix = if ($Renderer -eq 'Gpui') { 'Volty GPUI Preview' } else { 'Volty UI Preview' }
+$titlePrefix = 'Volty UI Preview'
 $ready = $false
 while (-not $ready -and $launch.Elapsed.TotalSeconds -lt 12) {
     $process.Refresh()

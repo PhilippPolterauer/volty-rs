@@ -1,5 +1,6 @@
 use std::{
     io::{self, BufWriter, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -8,18 +9,22 @@ use std::{
     thread,
 };
 
-use crate::{config::BatteryColorMap, history::HistoryDeletion};
-
-use super::manage::grouped;
+use crate::history::HistoryDeletion;
 
 use super::{
     super::{
         management::{CleanupKind, CleanupResult, DashboardBackend, ManagedArtifact},
         model::{DashboardData, DashboardPoint},
     },
-    analytics::Export,
     chart::Chart,
+    platform::grouped_integer,
 };
+
+pub(in crate::dashboard) struct Export {
+    pub(in crate::dashboard) rows: Arc<Vec<(usize, usize)>>,
+    pub(in crate::dashboard) range: Range<usize>,
+    pub(in crate::dashboard) oldest_first: bool,
+}
 
 type ExportRequest = (PathBuf, Arc<Snapshot>, Export);
 type BackendError = Box<dyn std::error::Error>;
@@ -28,7 +33,6 @@ pub(in crate::dashboard) struct Snapshot {
     pub(in crate::dashboard) data: DashboardData,
     pub(in crate::dashboard) charts: Vec<Chart>,
     pub(in crate::dashboard) thresholds: Vec<u8>,
-    pub(in crate::dashboard) battery_colors: BatteryColorMap,
     pub(in crate::dashboard) artifacts: Option<Result<Vec<ManagedArtifact>, String>>,
 }
 
@@ -209,7 +213,6 @@ fn load_snapshot(
         data,
         charts,
         thresholds: config.low_battery_thresholds,
-        battery_colors: config.battery_color_map,
         artifacts,
     })
 }
@@ -300,7 +303,11 @@ fn handle(backend: &DashboardBackend, action: Action) -> Result<Reply, BackendEr
                         .affected
                         .iter()
                         .map(|device| {
-                            format!("{} · {} readings", device.name, grouped(device.samples))
+                            format!(
+                                "{} · {} readings",
+                                device.name,
+                                grouped_integer(device.samples)
+                            )
                         })
                         .collect(),
                     operation: Operation::Cleanup(Box::new(preview)),
@@ -349,7 +356,7 @@ fn preview_text(preview: &CleanupResult, includes_preferences: bool) -> String {
     };
     format!(
         "{} {} across {} {}.{range}",
-        grouped(preview.samples),
+        grouped_integer(preview.samples),
         if preview.samples == 1 {
             "reading"
         } else {
@@ -624,7 +631,6 @@ mod tests {
             data,
             charts: vec![],
             thresholds: vec![],
-            battery_colors: BatteryColorMap::default(),
             artifacts: None,
         };
         let mut buffer = Vec::new();

@@ -63,65 +63,17 @@ requested content and saves the native window as PNG. `-Size` takes logical
 pixels. It sets the dashboard client area or the Settings outer window.
 `-Narrow` selects 700 × 560.
 
-`Typography` compares 12- and 13-point Regular and Medium samples using
-the native dashboard's fonts and theme.
+`Typography` compares the current Verdana treatment with other weights, sizes,
+contrasts, and fonts using the selected theme.
 
-### Compare GPUI and egui
-
-Use the same preview page, window size, and theme for both renderers:
-
-```powershell
-./scripts/ui-preview.ps1 History -Renderer Egui -Size 1100x800
-./scripts/ui-preview.ps1 History -Renderer Gpui -Size 1100x800
-./scripts/ui-preview.ps1 Typography -Renderer Gpui -NoBuild
-./scripts/ui-preview.ps1 Cleanup -Renderer Gpui -NoBuild
-```
-
-Each renderer has its own preview executable and disposable profile, so both
-can stay open. Use `-Renderer` with `-Stop` to close one of them. Both support
-`-Screenshot`. The consecutive framebuffer capture described below uses egui.
-
-Build Volty with `cargo build --locked -p volty-tray --features gpui-dashboard`
-to route normal tray window launches to GPUI. In that build,
-`volty dashboard --window --egui` opens the reference renderer. Close the
-live dashboard before switching renderers because tray launches share a single
-window instance. Release builds with GPUI also need the Windows SDK's
-`fxc.exe`, which the dependency locates automatically or via `GPUI_FXC_PATH`.
-
-### Capture frame sequences
-
-To inspect redraws, capture frames into a new directory:
-
-```powershell
-./scripts/ui-preview.ps1 History -FrameDirectory "$env:TEMP/volty-hover" -FrameMotion ChartHover
-./scripts/ui-preview.ps1 History -NoBuild -FrameDirectory "$env:TEMP/volty-hold" -FrameMotion ChartHold
-./scripts/ui-preview.ps1 History -NoBuild -FrameDirectory "$env:TEMP/volty-idle"
-```
-
-Open the returned `index.html` to step through the frames and toggle between
-the current frame, the previous frame, and their pixel diff. Pink marks changed
-pixels. The report includes changed-pixel counts, bounds, and elapsed time at
-framebuffer readback. The default is 10 frames. Use `-Frames` for 2 to 60, within
-the 256 MiB capture limit. `ChartHover` sweeps across the visible chart and
-`ChartHold` keeps the pointer at its center. Both require the History fixture
-with sample data. Idle capture works on every preview page.
-
-The preview requests successive native renders after the fixture loads and
-reads each frame from the renderer. Keep the preview visible and at a fixed
-size during capture. PNG encoding runs after capture. Readback can affect
-frame timing, and these images do not include desktop composition or physical
-display effects.
+The native dashboard uses GPUI. Release builds need the Windows SDK's
+`fxc.exe`, which GPUI locates automatically or via `GPUI_FXC_PATH`.
 
 The launcher restarts the preview executable for this checkout. Volty's
 installed tray, dashboard, and Settings can stay open. Every launch starts
 with fresh sample history, live device states, and preferences. Cleanup,
 device controls, and Settings saves use the disposable profile. The startup
 checkbox and test-notification command simulate their effects for UI testing.
-
-On the Windows development machine, the first preview build took about
-38 seconds. Subsequent Rust edits rebuilt in about 4 seconds, and the
-tested `-NoBuild` scenarios reached their capture-ready state in
-0.25–0.61 seconds.
 
 For a visual change, rebuild and capture the affected scenario. For fixture
 or isolation changes, also run the focused tests. Run the workspace checks

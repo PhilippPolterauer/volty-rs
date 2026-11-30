@@ -64,9 +64,7 @@ fn main() {
     #[cfg(windows)]
     let dashboard_window_mode = dashboard_window_mode
         || matches!(command.as_deref(), Some("settings" | "about"))
-        || preview
-            && !std::env::args()
-                .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--frame-directory"));
+        || preview && !std::env::args().any(|arg| matches!(arg.as_str(), "--help" | "-h"));
 
     #[cfg(windows)]
     if !cli_mode {

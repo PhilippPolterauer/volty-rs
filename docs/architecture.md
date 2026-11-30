@@ -66,10 +66,8 @@ The XInput player slot is the best available device identity. See
 
 The Windows tray crate centralizes application icons in `app_icon.rs`.
 `dashboard/model.rs` aggregates history and `dashboard/render.rs` generates
-standalone HTML exports. The native dashboard uses egui with the OpenGL
-renderer and the Windows AccessKit adapter. Settings is a separate Win32
-window with native controls. Both use the semantic colors in
-`dashboard/design.rs` and retain the Windows title bar.
+standalone HTML exports. GPUI provides the native dashboard, Settings, and About
+in one Windows window.
 
 ## Reactive desktop state
 
