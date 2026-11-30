@@ -480,11 +480,7 @@ impl Render for Dashboard {
                                                 label.text_color(palette.text)
                                             })
                                             .text_size(px(13.))
-                                            .font_weight(if active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(if active {
                                                 palette.text
                                             } else {

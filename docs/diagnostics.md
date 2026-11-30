@@ -21,20 +21,16 @@ privacy properties, review steps, and submission workflow.
 
 ## Battery history dashboard
 
-Generate a self-contained dashboard from the locally stored battery history:
+Open the battery history dashboard from the tray icon or the command line:
 
 ```powershell
 volty dashboard
 volty dashboard --days 14
-volty dashboard --window --days 14
-volty dashboard --output .\battery-dashboard.html --no-open
 volty dashboard --database .\battery-history.sqlite3
 ```
 
-By default, the dashboard covers the last seven days, writes
-`%TEMP%\volty-dashboard.html`, and opens it in the default browser. Use
-`--no-open` to only write the file, or `--window` to show the native
-dashboard. Left-click the Volty tray icon to open the same window.
+By default, the dashboard opens in a native window and covers the last seven
+days.
 Opening it again brings the existing window to the foreground and refreshes its
 data. Use the device list and date-range picker to browse battery and activity
 charts, or export the selected device's readings to CSV.
@@ -43,8 +39,7 @@ based history cleanup, forgetting one device's history or Volty preferences,
 and pausing or resuming future history recording without changing monitoring.
 It can also list and delete managed capture and diagnostic report files.
 
-The generated HTML file and native windows opened with `--database` are
-read-only. Raw HID traces
+Databases opened with `--database` are read-only. Raw HID traces
 created with `volty hid sniff --output <path>` are stored at the selected path,
 may contain button or keyboard input, and are not scanned or deleted by the
 dashboard. All data stays local; nothing is uploaded.

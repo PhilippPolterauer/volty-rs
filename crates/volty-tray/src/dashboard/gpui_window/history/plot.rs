@@ -4,6 +4,7 @@ use gpui::{
     canvas, div, fill, font, point, prelude::*, px, quad, rgb, rgba, size, Bounds, ContentMask,
     Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
 };
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
 use crate::dashboard::{
     model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS},
@@ -15,6 +16,11 @@ use super::{
     forecast_available, platform, series_color, ChartViewport, Colors, Dashboard, Snapshot,
     TimeRange,
 };
+
+const LEFT_INSET: f32 = 122.;
+const RIGHT_INSET: f32 = 78.;
+const TOP_INSET: f32 = 7.;
+const READINGS_INSET: f32 = 9.;
 
 impl Dashboard {
     pub(super) fn plot_element(
@@ -45,6 +51,7 @@ impl Dashboard {
             focused: state.focused.clone(),
             selection: state.selection,
             cursor: state.hovered,
+            readings_collapsed: state.hover_readings_collapsed,
             markers: !state.hide_markers,
             cadence: state.cadence.clone(),
             forecasts: if state.forecast_enabled {
@@ -57,9 +64,13 @@ impl Dashboard {
             bridge_gaps: state.bridge_gaps,
         };
         let bounds = state.plot.clone();
-        let height = f32::from(window.viewport_size().height);
+        let viewport_size = window.viewport_size();
+        let height = f32::from(viewport_size.height);
         let graph = if state.expanded {
             (height - 160.).max(360.)
+        } else if viewport_size.width < px(800.) {
+            // Leave room above the plot for the stacked device cards and summary.
+            (height * 0.6 - 190.).clamp(113., (height * 0.44).max(113.))
         } else {
             (height * 0.44).max(175.)
         };
@@ -71,6 +82,7 @@ impl Dashboard {
         let being_selected = state.selecting;
         div()
             .id("history-plot")
+            .relative()
             .flex_none()
             .w_full()
             .h(px(graph + activity))
@@ -79,8 +91,11 @@ impl Dashboard {
                 canvas(
                     move |area, _, _| {
                         let graph = Bounds {
-                            origin: area.origin + point(px(122.), px(7.)),
-                            size: size((area.size.width - px(184.)).max(px(1.)), px(graph - 31.)),
+                            origin: area.origin + point(px(LEFT_INSET), px(TOP_INSET)),
+                            size: size(
+                                (area.size.width - px(LEFT_INSET + RIGHT_INSET)).max(px(1.)),
+                                px(graph - 31.),
+                            ),
                         };
                         bounds.set(graph);
                         graph
@@ -89,6 +104,58 @@ impl Dashboard {
                 )
                 .size_full(),
             )
+            .when(state.hovered.is_some() && !visible.is_empty(), |view| {
+                let collapsed = state.hover_readings_collapsed;
+                view.child(
+                    div()
+                        .id("hover-readings-control")
+                        .absolute()
+                        .right(px(RIGHT_INSET + 6.))
+                        .top(px(TOP_INSET + READINGS_INSET + 3.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new("toggle-hover-readings")
+                                .custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .color(p.raised)
+                                        .border(p.border)
+                                        .hover(p.border),
+                                )
+                                .size(px(24.))
+                                .p_0()
+                                .border_1()
+                                .rounded_md()
+                                .tooltip(if collapsed {
+                                    "Show readings"
+                                } else {
+                                    "Hide readings"
+                                })
+                                .child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, window, _| {
+                                            let center = bounds.center();
+                                            let direction = if collapsed { -1. } else { 1. };
+                                            let offset = px(2. * direction);
+                                            let mut path = PathBuilder::stroke(px(1.5));
+                                            path.move_to(center + point(-offset, -px(4.)));
+                                            path.line_to(center + point(offset, px(0.)));
+                                            path.line_to(center + point(-offset, px(4.)));
+                                            if let Ok(path) = path.build() {
+                                                window.paint_path(path, p.text);
+                                            }
+                                        },
+                                    )
+                                    .size(px(12.)),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.history.hover_readings_collapsed =
+                                        !this.history.hover_readings_collapsed;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     let bounds = this.history.plot.get();
@@ -180,6 +247,7 @@ struct Plot {
     focused: Option<String>,
     selection: Option<TimeRange>,
     cursor: Option<i64>,
+    readings_collapsed: bool,
     markers: bool,
     cadence: Vec<Option<i64>>,
     forecasts: [bool; 3],
@@ -236,6 +304,9 @@ impl Plot {
             );
         }
         if self.thresholds {
+            let label_x = area.right() - px(2.);
+            let minimum_label_y = graph.top() + px(18.);
+            let mut first_label_y = None;
             let mut previous = graph.bottom() + px(16.);
             let mut levels = self.snapshot.thresholds.clone();
             levels.sort_unstable();
@@ -246,16 +317,18 @@ impl Plot {
                 } else {
                     rgb(if level <= 10 { 0x9e2f39 } else { 0x805621 }).into()
                 };
-                let label_y = y(level).min(previous - px(16.));
-                if label_y >= graph.top() {
+                let label_y = y(level).max(minimum_label_y).min(previous - px(16.));
+                if label_y >= minimum_label_y {
+                    let label_top = label_y - px(8.);
                     text_at(
                         format!("{level}%"),
-                        point(graph.right() + px(34.), label_y - px(8.)),
-                        0.,
+                        point(label_x, label_top),
+                        1.,
                         p.muted,
                         window,
                         cx,
                     );
+                    first_label_y = Some(label_top);
                     previous = label_y;
                 }
                 dashed_horizontal(
@@ -264,6 +337,16 @@ impl Plot {
                     graph.right(),
                     y(level),
                     color.opacity(0.36),
+                );
+            }
+            if let Some(first_label_y) = first_label_y {
+                text_at(
+                    "Alerts".into(),
+                    point(label_x, first_label_y - px(16.)),
+                    1.,
+                    p.muted,
+                    window,
+                    cx,
                 );
             }
         }
@@ -303,7 +386,7 @@ impl Plot {
                 let chart = &self.snapshot.charts[i];
                 let device = &self.snapshot.data.devices[i];
                 let focused = Some(device.identity.as_str()) == focus;
-                let ink = color.opacity(if focused { 1. } else { 0.62 });
+                let ink = color.opacity(if focused { 1. } else { 0.72 });
                 let first = device
                     .points
                     .partition_point(|p| p.t < self.range.start)
@@ -312,7 +395,7 @@ impl Plot {
                     .min(device.points.len());
                 let samples = &device.points[first..end];
                 let cadence = self.cadence[i];
-                let mut path = PathBuilder::stroke(px(if focused { 2.3 } else { 1.3 }));
+                let mut path = PathBuilder::stroke(trace_width(focused));
                 let mut drawing = false;
                 for pair in samples.windows(2) {
                     let [a, b] = [pair[0], pair[1]];
@@ -522,16 +605,12 @@ impl Plot {
                 p.text.opacity(0.42),
             ));
             let width = px(355.).min(graph.size.width);
-            let left = if cursor_x + width + px(12.) <= graph.right() {
-                cursor_x + px(12.)
-            } else {
-                (cursor_x - width - px(10.)).max(graph.left())
-            };
-            let max_rows = ((f32::from(graph.size.height) - 60.) / 21.).max(1.) as usize;
+            let left = graph.right() - width;
+            let top = graph.top() + px(READINGS_INSET);
+            let max_rows = ((f32::from(area.bottom() - top) - 60.) / 21.).max(1.) as usize;
             let count = self.visible.len().min(max_rows);
             let hidden = self.visible.len() - count;
             let height = 34. + (count + usize::from(hidden > 0)) as f32 * 21.;
-            let top = graph.top() + px(9.);
             let readings: Vec<_> = self
                 .visible
                 .iter()
@@ -549,6 +628,9 @@ impl Plot {
                     (&device.name, color, value)
                 })
                 .collect();
+            if self.readings_collapsed || readings.is_empty() {
+                return;
+            }
             window.paint_quad(quad(
                 Bounds::new(point(left, top), size(width, px(height))),
                 px(6.),
@@ -596,6 +678,10 @@ impl Plot {
             }
         }
     }
+}
+
+pub(super) fn trace_width(focused: bool) -> Pixels {
+    px(if focused { 2.3 } else { 1.6 })
 }
 
 pub(super) fn sampling_cadence(points: &[DashboardPoint]) -> Option<i64> {
@@ -810,12 +896,7 @@ mod tests {
             charging: false,
             first_at: 0,
             last_at: 1500,
-            samples: 6,
-            percent_per_day: None,
-            eta_seconds: None,
             online: true,
-            online_seconds: 1000,
-            offline_seconds: 500,
             sessions: vec![
                 DashboardSession {
                     start: 0,

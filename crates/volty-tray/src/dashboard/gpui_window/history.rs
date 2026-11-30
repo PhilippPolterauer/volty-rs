@@ -40,6 +40,7 @@ pub(super) struct State {
     plot: Rc<Cell<Bounds<Pixels>>>,
     zoom: Option<TimeRange>,
     hovered: Option<i64>,
+    hover_readings_collapsed: bool,
     selecting: bool,
     drag_start: Option<i64>,
     selection: Option<TimeRange>,
@@ -274,6 +275,7 @@ impl Dashboard {
             .flex_col()
             .gap_3()
             .p_3()
+            .when(compact, |content| content.pt_1().gap_2())
             .child(self.summary(&snapshot, now, compact, p))
             .when(!snapshot.data.devices.is_empty(), |div| {
                 div.child(self.trend(&snapshot, ChartViewport { full, range, now }, p, window, cx))
@@ -376,7 +378,7 @@ impl Dashboard {
             .flex_col()
             .gap_2()
             .p_3()
-            .when(compact, |view| view.pb_1())
+            .when(compact, |view| view.py_1())
             .bg(p.canvas)
             .child(
                 div()
@@ -470,12 +472,14 @@ impl Dashboard {
                                     panel(p)
                                         .p_2()
                                         .gap_1()
-                                        .when(compact, |this| this.w(px(198.)))
+                                        .when(compact, |card| card.w(px(198.)).py_1())
                                         .relative()
                                         .bg(if active { p.raised } else { p.surface })
                                         .border_color(p.surface)
                                         .child(left_accent(p, accent, active))
                                         .id(gpui::SharedString::from(format!("device-card-{id}")))
+                                        .tab_index(0)
+                                        .focus(move |card| card.border_color(p.accent))
                                         .cursor_pointer()
                                         .hover(move |card| card.bg(p.raised))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -538,7 +542,13 @@ impl Dashboard {
                                                 .flex()
                                                 .justify_between()
                                                 .items_center()
-                                                .child(heading(level_text, 17.).text_color(accent))
+                                                .child(
+                                                    heading(level_text, 17.)
+                                                        .text_color(accent)
+                                                        .when(compact, |level| {
+                                                            level.line_height(px(22.))
+                                                        }),
+                                                )
                                                 .map(|div| {
                                                     div.child(caption(
                                                         if charging { "Charging" } else { status },
@@ -619,6 +629,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .gap_2()
+            .when(compact, |summary| summary.gap_1())
             .child(
                 div()
                     .flex()
@@ -640,6 +651,7 @@ impl Dashboard {
                     .flex_row()
                     .items_center()
                     .gap_3()
+                    .when(compact, |metrics| metrics.py_2())
                     .child(battery_gauge(level, accent, p))
                     .children(
                         [
@@ -681,9 +693,18 @@ impl Dashboard {
                                 })
                                 .child(caption(label, p))
                                 .child(
-                                    heading(value, [34., 25., 25.][i])
-                                        .line_height(px(37.))
-                                        .when(i == 0, |value| value.text_color(accent)),
+                                    heading(
+                                        value,
+                                        if i == 0 {
+                                            34.
+                                        } else if compact {
+                                            22.
+                                        } else {
+                                            25.
+                                        },
+                                    )
+                                    .line_height(px(if compact { 32. } else { 37. }))
+                                    .when(i == 0, |value| value.text_color(accent)),
                                 )
                                 .when(i == 0, |metric| {
                                     metric.child(caption(
@@ -854,12 +875,7 @@ impl Dashboard {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .w(px(17.))
-                                    .h(px(if focused { 2.5 } else { 1.5 }))
-                                    .bg(color),
-                            )
+                            .child(div().w(px(17.)).h(plot::trace_width(focused)).bg(color))
                             .child(caption(device.name.clone(), p))
                     }))
                     .when(show_forecast_legend, |legend| {

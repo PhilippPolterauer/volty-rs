@@ -492,7 +492,7 @@ impl App {
 
     fn handle_tray_action(&mut self, action: TrayAction) -> Result<bool, Box<dyn Error>> {
         match action {
-            TrayAction::OpenDashboard => self.launch_window(&["dashboard", "--window"])?,
+            TrayAction::OpenDashboard => self.launch_window(&["dashboard"])?,
             TrayAction::OpenSettings => self.launch_window(&["settings"])?,
             TrayAction::StartupCommandError(error) => {
                 self.record_event(

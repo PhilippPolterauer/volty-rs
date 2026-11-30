@@ -56,13 +56,11 @@ fn main() {
         Some("hid" | "capture" | "history" | "dashboard" | "settings" | "about" | "ui-preview")
     );
     #[cfg(windows)]
-    let dashboard_window_mode = cfg!(feature = "dashboard")
-        && std::env::args()
+    let dashboard_window_mode = (cfg!(feature = "dashboard")
+        && command.as_deref() == Some("dashboard")
+        && !std::env::args()
             .skip(2)
-            .any(|argument| matches!(argument.as_str(), "--window" | "--settings" | "--about"))
-        && command.as_deref() == Some("dashboard");
-    #[cfg(windows)]
-    let dashboard_window_mode = dashboard_window_mode
+            .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "help")))
         || matches!(command.as_deref(), Some("settings" | "about"))
         || preview && !std::env::args().any(|arg| matches!(arg.as_str(), "--help" | "-h"));
 
