@@ -1562,6 +1562,30 @@ fn runtime_estimate(
     Some(Duration::from_secs(u64::try_from(remaining).ok()?))
 }
 
+fn flat_history(device: &DashboardDevice) -> bool {
+    let Some(level) = device.latest_percent else {
+        return false;
+    };
+    let mut recorded = device
+        .points
+        .iter()
+        .rev()
+        .take_while(|point| !point.c)
+        .filter_map(|point| point.p);
+    recorded.next() == Some(level)
+        && recorded.next() == Some(level)
+        && recorded.all(|point| point == level)
+}
+
+fn series_color(index: usize, dark: bool) -> Hsla {
+    let colors = if dark {
+        [0x49c6e4, 0x65d5ab, 0x9daafa, 0xe99bd4, 0xffb79f]
+    } else {
+        [0x00678a, 0x00774d, 0x3c4f9e, 0x913175, 0x995631]
+    };
+    rgb(colors[index % colors.len()]).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1598,28 +1622,4 @@ mod tests {
         };
         assert_eq!(runtime_estimate(Some(full), Some(1_200), true, 0), None);
     }
-}
-
-fn flat_history(device: &DashboardDevice) -> bool {
-    let Some(level) = device.latest_percent else {
-        return false;
-    };
-    let mut recorded = device
-        .points
-        .iter()
-        .rev()
-        .take_while(|point| !point.c)
-        .filter_map(|point| point.p);
-    recorded.next() == Some(level)
-        && recorded.next() == Some(level)
-        && recorded.all(|point| point == level)
-}
-
-fn series_color(index: usize, dark: bool) -> Hsla {
-    let colors = if dark {
-        [0x49c6e4, 0x65d5ab, 0x9daafa, 0xe99bd4, 0xffb79f]
-    } else {
-        [0x00678a, 0x00774d, 0x3c4f9e, 0x913175, 0x995631]
-    };
-    rgb(colors[index % colors.len()]).into()
 }

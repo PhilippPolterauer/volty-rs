@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/PhilippPolterauer/volty-rs/releases/latest">Download for Windows</a> ·
-  <a href="https://philipppolterauer.github.io/volty-rs/">Documentation</a>
+  <a href="https://polterbytes.github.io/volty-rs/">Documentation</a>
 </p>
 
 <p align="center">

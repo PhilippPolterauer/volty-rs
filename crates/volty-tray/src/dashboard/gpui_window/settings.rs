@@ -399,17 +399,29 @@ impl Dashboard {
     ) -> Div {
         if self.settings.is_about() {
             let about = super::about(p, self.brand.clone(), self.show_font_license, cx);
-            return self.settings_body(p, about, cx);
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.settings_body(p, about, cx));
         }
         let Some(edit) = self.settings.edit(cx) else {
-            return self.settings_body(p, caption(
-                if self.settings.loading {
-                    "Loading settings…"
-                } else {
-                    "Settings are unavailable."
-                },
-                p,
-            ), cx);
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.settings_body(
+                    p,
+                    caption(
+                        if self.settings.loading {
+                            "Loading settings…"
+                        } else {
+                            "Settings are unavailable."
+                        },
+                        p,
+                    ),
+                    cx,
+                ));
         };
         let icons = self.settings.icons(&edit, window);
         let sample_level = self.settings.icon_level;
@@ -667,89 +679,19 @@ impl Dashboard {
             });
         let category = self.settings.category;
         let sections = [notifications, appearance, colors, startup];
-        let categories = div()
+        let section = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_3()
-            .w(px(155.))
-            .flex_none()
-            .border_r_1()
-            .border_color(p.border)
-            .child(heading("Settings", 22.).px_1().pb_2())
-            .children(
-                [
-                    "Battery alerts",
-                    "Appearance & tray",
-                    "Battery colors",
-                    "Windows startup",
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, title)| {
-                    let active = category == index;
-                    div()
-                        .id(("settings-category", index))
-                        .flex()
-                        .items_center()
-                        .h(px(34.))
-                        .pl(px(9.))
-                        .border_l(px(3.))
-                        .border_color(if active {
-                            p.accent
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(if active { p.raised } else { p.canvas })
-                        .hover(move |style| style.bg(p.raised))
-                        .child(caption(title, p).when(active, |label| label.text_color(p.text)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings.category = index;
-                            this.settings.scroll.set_offset(point(px(0.), px(0.)));
-                            cx.notify();
-                        }))
-                }),
-            );
+            .gap_3()
+            .when_some(model.config_error.as_ref(), |div, error| {
+                div.child(error_text(error.clone(), p))
+            })
+            .children(sections.into_iter().nth(category));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div().flex().flex_1().min_h_0().child(categories).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .relative()
-                        .child(
-                            div()
-                                .id("settings-scroll")
-                                .track_scroll(&self.settings.scroll)
-                                .size_full()
-                                .overflow_y_scroll()
-                                .p_4()
-                                .child(
-                                    div()
-                                        .max_w(px(640.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_3()
-                                        .when_some(model.config_error.as_ref(), |div, error| {
-                                            div.child(error_text(error.clone(), p))
-                                        })
-                                        .children(sections.into_iter().nth(category)),
-                                ),
-                        )
-                        .child(
-                            div().absolute().inset_0().child(
-                                Scrollbar::vertical(&self.settings.scroll)
-                                    .scrollbar_show(ScrollbarShow::Always),
-                            ),
-                        ),
-                ),
-            )
+            .child(self.settings_body(p, section, cx))
             .child(
                 div()
                     .flex_none()
@@ -792,6 +734,71 @@ impl Dashboard {
                         })),
                     ),
             )
+    }
+
+    fn settings_body(&self, p: Colors, content: Div, cx: &mut Context<Self>) -> Div {
+        let category = self.settings.category;
+        let categories = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .w(px(155.))
+            .flex_none()
+            .border_r_1()
+            .border_color(p.border)
+            .child(heading("Settings", 22.).px_1().pb_2())
+            .children(
+                SETTINGS_SECTIONS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, title)| {
+                        let active = category == index;
+                        div()
+                            .id(("settings-category", index))
+                            .flex()
+                            .items_center()
+                            .h(px(34.))
+                            .pl(px(9.))
+                            .border_l(px(3.))
+                            .border_color(if active {
+                                p.accent
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if active { p.raised } else { p.canvas })
+                            .hover(move |style| style.bg(p.raised))
+                            .child(caption(title, p).when(active, |label| label.text_color(p.text)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.show_category(index);
+                                cx.notify();
+                            }))
+                    }),
+            );
+        div().flex().flex_1().min_h_0().child(categories).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .relative()
+                .child(
+                    div()
+                        .id("settings-scroll")
+                        .track_scroll(&self.settings.scroll)
+                        .size_full()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .child(content.max_w(px(640.))),
+                )
+                .child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::vertical(&self.settings.scroll)
+                            .scrollbar_show(ScrollbarShow::Always),
+                    ),
+                ),
+        )
     }
 }
 

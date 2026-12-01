@@ -12,7 +12,6 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    menu::{DropdownMenu, PopupMenuItem},
     Disableable, Root, Theme, ThemeMode,
 };
 
@@ -173,7 +172,9 @@ pub(super) fn open(
                         title_ready: false,
                     };
                     dashboard.refresh();
-                    if matches!(page, Page::Settings | Page::About) && !dashboard.standalone_preview() {
+                    if matches!(page, Page::Settings | Page::About)
+                        && !dashboard.standalone_preview()
+                    {
                         dashboard.set_page(page);
                     }
                     dashboard.sync_theme(window, cx);
@@ -386,7 +387,8 @@ impl Dashboard {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == page || (page != Page::About && !self.intercept_settings(page, window, cx)) {
+        if self.page == page || (page != Page::About && !self.intercept_settings(page, window, cx))
+        {
             return;
         }
         self.set_page(page);
@@ -572,27 +574,6 @@ impl Render for Dashboard {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .when(!self.standalone_preview(), |header| {
-                header.child(
-                    button("header-more", "⋯", palette, false, true)
-                        .tooltip("More options")
-                        .mr_3()
-                        .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |menu, _, _| {
-                            menu.item(PopupMenuItem::new("Help").on_click(|_, _, cx| {
-                                cx.open_url("https://github.com/PhilippPolterauer/volty-rs#readme");
-                            }))
-                            .item(
-                                PopupMenuItem::new("Logs").on_click(|_, _, cx| {
-                                    if let Some(directory) =
-                                        crate::logging::log_directory().filter(|path| path.is_dir())
-                                    {
-                                        cx.reveal_path(&directory);
-                                    }
-                                }),
-                            )
-                        }),
-                )
-            })
             .children(
                 [
                     ("minimize", "\u{e921}", WindowControlArea::Min),
@@ -848,15 +829,18 @@ fn caption(label: impl Into<gpui::SharedString>, p: Colors) -> Div {
 }
 
 fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Dashboard>) -> Div {
-        div().flex().flex_col().gap_3()
+    div().flex().flex_col().gap_3()
             .child(panel(p).p_4()
                 .child(div().flex().items_center().gap_3()
                     .child(img(brand).size(px(40.)))
                     .child(div().child(heading("Volty", 27.))
                         .child(caption(concat!("Version ", env!("CARGO_PKG_VERSION")), p))))
                 .child("Volty monitors the battery level of supported devices from the Windows system tray.")
-                .child(div().flex().child(button("github", "Star on GitHub", p, false, true)
-                    .on_click(|_, _, cx| cx.open_url("https://github.com/PhilippPolterauer/volty-rs")))))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("documentation", "Documentation", p, false, true)
+                        .on_click(|_, _, cx| cx.open_url("https://polterbytes.github.io/volty-rs/")))
+                    .child(button("github", "Star on GitHub", p, false, true)
+                        .on_click(|_, _, cx| cx.open_url("https://github.com/polterbytes/volty-rs")))))
             .child(panel(p).min_h_0().items_start()
                 .child(button("font-license-toggle", if license { "▾ Inter font license" } else { "▸ Inter font license" }, p, false, true)
                     .on_click(cx.listener(|this, _, _, cx| {
