@@ -2,22 +2,20 @@
 //!
 //! This crate provides the `#[stacksafe]` attribute macro that transforms functions
 //! to use automatic stack growth, preventing stack overflow in deeply recursive scenarios.
+//! Based on upstream stacksafe-macro 0.1.4 (a5c029b7d3a5fe6771ecd79266b6e21313cfa174).
+//! Volty uses syn for diagnostics so this version builds without proc-macro-error2.
 
 use proc_macro::TokenStream;
-use proc_macro_error2::abort;
-use proc_macro_error2::abort_call_site;
-use proc_macro_error2::proc_macro_error;
-use quote::ToTokens;
 use quote::quote;
+use quote::ToTokens;
+use syn::parse_macro_input;
+use syn::parse_quote;
 use syn::ItemFn;
 use syn::Path;
 use syn::ReturnType;
 use syn::Type;
-use syn::parse_macro_input;
-use syn::parse_quote;
 
 #[proc_macro_attribute]
-#[proc_macro_error]
 pub fn stacksafe(args: TokenStream, item: TokenStream) -> TokenStream {
     let mut crate_path: Option<Path> = None;
 
@@ -36,19 +34,14 @@ pub fn stacksafe(args: TokenStream, item: TokenStream) -> TokenStream {
     });
     parse_macro_input!(args with arg_parser);
 
-    let item_fn: ItemFn = match syn::parse(item.clone()) {
-        Ok(item) => item,
-        Err(_) => abort_call_site!("#[stacksafe] can only be applied to functions"),
-    };
+    let mut item_fn = parse_macro_input!(item as ItemFn);
 
-    if item_fn.sig.asyncness.is_some() {
-        abort!(
-            item_fn.sig.asyncness,
-            "#[stacksafe] does not support async functions"
-        );
+    if let Some(asyncness) = &item_fn.sig.asyncness {
+        return syn::Error::new_spanned(asyncness, "#[stacksafe] does not support async functions")
+            .into_compile_error()
+            .into();
     }
 
-    let mut item_fn = item_fn;
     let block = item_fn.block;
     let ret = match &item_fn.sig.output {
         // impl trait is not supported in closure return type, override with

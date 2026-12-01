@@ -7,6 +7,12 @@ members = [
     "crates/volty-tray",
 ]
 resolver = "2"
+exclude = ["vendor/stacksafe-macro"]
+
+[patch.crates-io]
+# GPUI 0.2.2 uses stacksafe 0.1. Remove the macro's dependency on
+# proc-macro-error2, which triggers a future-incompatibility lint.
+stacksafe-macro = { path = "vendor/stacksafe-macro" }
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

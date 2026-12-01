@@ -28,7 +28,7 @@ use crate::dashboard::{
     live::{LiveDevice, LiveLevel, LiveReading},
     model::{DashboardData, DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
     window::{
-        chart::{forecast_available, voltage, Forecast, TimeRange, FORECAST_NAMES},
+        chart::{forecast_available, voltage, Forecast, TimeRange},
         platform,
         worker::Export,
     },
@@ -53,7 +53,6 @@ pub(super) struct State {
     drag_start: Option<i64>,
     selection: Option<TimeRange>,
     interval_readings: bool,
-    forecasts: [bool; 3],
     forecast_enabled: bool,
     hide_markers: bool,
     show_devices_in_short_window: bool,
@@ -81,12 +80,42 @@ pub(super) struct State {
 type Reading = (usize, usize);
 
 #[derive(Clone, Copy)]
-struct ChartViewport {
+struct ChartViewport<'a> {
     full: TimeRange,
     range: TimeRange,
     now: i64,
+    projections: &'a [(usize, Projection)],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Projection {
+    start_at: i64,
+    level: u8,
+    end_at: i64,
+    target: u8,
+    live: bool,
+}
+
+impl Projection {
+    fn remaining(self, now: i64) -> Duration {
+        let start = if self.live { self.start_at } else { now };
+        Duration::from_secs(self.end_at.saturating_sub(start).max(0) as u64)
+    }
+
+    fn levels_in(self, range: TimeRange) -> Option<(u8, u8)> {
+        let from = range.start.max(self.start_at);
+        let to = range.end.min(self.end_at);
+        if from > to {
+            return None;
+        }
+        let level_at = |at| {
+            let fraction = (at - self.start_at) as f64 / (self.end_at - self.start_at) as f64;
+            f64::from(self.level) + fraction * (f64::from(self.target) - f64::from(self.level))
+        };
+        let (a, b) = (level_at(from), level_at(to));
+        Some((a.min(b).floor() as u8, a.max(b).ceil() as u8))
+    }
+}
 #[derive(PartialEq, Eq)]
 struct ReadingsKey {
     snapshot: usize,
@@ -173,7 +202,11 @@ impl State {
         self.rows = None;
     }
 
-    fn range(&self, snapshot: &Snapshot, now: i64) -> (TimeRange, TimeRange) {
+    fn range(
+        &self,
+        snapshot: &Snapshot,
+        projections: &[(usize, Projection)],
+    ) -> (TimeRange, TimeRange) {
         let visible = || {
             snapshot
                 .data
@@ -192,17 +225,9 @@ impl State {
             snapshot.data.generated_at - i64::from(snapshot.data.window_days) * SECONDS_PER_DAY
         }
         .min(latest - 60);
-        let end = snapshot
-            .charts
+        let end = projections
             .iter()
-            .enumerate()
-            .filter(|(i, _)| self.compared.contains(&snapshot.data.devices[*i].identity))
-            .flat_map(|(_, chart)| chart.forecasts.into_iter().zip(self.forecasts))
-            .filter(|_| self.forecast_enabled)
-            .filter_map(|(fit, enabled)| {
-                fit.filter(|fit| enabled && forecast_available(*fit, now))
-                    .and_then(|fit| fit.eta())
-            })
+            .map(|(_, projection)| projection.end_at)
             .max()
             .unwrap_or(generated);
         let end = if end > generated {
@@ -287,6 +312,38 @@ impl State {
 }
 
 impl Dashboard {
+    fn projections(&self, snapshot: &Snapshot, now: i64) -> Vec<(usize, Projection)> {
+        if !self.history.forecast_enabled {
+            return Vec::new();
+        }
+        snapshot
+            .data
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, device)| self.history.compared.contains(&device.identity))
+            .filter_map(|(i, device)| {
+                let reading = self
+                    .live
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|live| live.identity == device.identity)
+                    .and_then(|live| live.reading);
+                let charging =
+                    reading.map_or(device.charging && device.online, |reading| reading.charging);
+                let fit = current_forecast(snapshot, i, charging, now);
+                runtime_projection(
+                    reading,
+                    fit,
+                    self.live_at.unwrap_or(snapshot.data.generated_at),
+                    now,
+                )
+                .map(|projection| (i, projection))
+            })
+            .collect()
+    }
+
     pub(super) fn history_page(
         &mut self,
         p: Colors,
@@ -319,7 +376,8 @@ impl Dashboard {
             window.request_animation_frame();
         }
         let now = crate::history::unix_now().unwrap_or(snapshot.data.generated_at);
-        let (full, range) = self.history.range(&snapshot, now);
+        let projections = self.projections(&snapshot, now);
+        let (full, range) = self.history.range(&snapshot, &projections);
         let sidebar = self.device_sidebar(&snapshot, compact, p, window, cx);
         let content = div()
             .flex()
@@ -329,8 +387,19 @@ impl Dashboard {
             .when(compact, |content| content.pt_1().gap_2())
             .child(self.summary(&snapshot, now, compact, p, cx))
             .when(!snapshot.data.devices.is_empty(), |div| {
-                div.child(self.trend(&snapshot, ChartViewport { full, range, now }, p, window, cx))
-                    .child(self.readings_table(&snapshot, range, p, cx))
+                div.child(self.trend(
+                    &snapshot,
+                    ChartViewport {
+                        full,
+                        range,
+                        now,
+                        projections: &projections,
+                    },
+                    p,
+                    window,
+                    cx,
+                ))
+                .child(self.readings_table(&snapshot, range, p, cx))
             });
         if compact {
             div()
@@ -531,26 +600,27 @@ impl Dashboard {
                                     );
                                     let now = crate::history::unix_now()
                                         .unwrap_or(snapshot.data.generated_at);
-                                    let history_end = index
-                                        .and_then(|i| current_forecast(snapshot, i, charging, now))
-                                        .and_then(|fit| fit.eta());
-                                    let runtime =
-                                        runtime_estimate(reading, history_end, charging, now)
-                                            .map(|duration| {
-                                                let eta = format_battery_eta(duration);
-                                                if charging {
-                                                    format!("Full in {eta}")
-                                                } else {
-                                                    format!("{eta} left")
-                                                }
-                                            })
-                                            .or_else(|| {
-                                                recorded
-                                                    .filter(|device| {
-                                                        !charging && flat_history(device)
-                                                    })
-                                                    .map(|_| "No drain detected".to_owned())
-                                            });
+                                    let fit = index
+                                        .and_then(|i| current_forecast(snapshot, i, charging, now));
+                                    let runtime = runtime_projection(
+                                        reading,
+                                        fit,
+                                        self.live_at.unwrap_or(snapshot.data.generated_at),
+                                        now,
+                                    )
+                                    .map(|projection| {
+                                        let eta = format_battery_eta(projection.remaining(now));
+                                        if charging {
+                                            format!("Full in {eta}")
+                                        } else {
+                                            format!("{eta} left")
+                                        }
+                                    })
+                                    .or_else(|| {
+                                        recorded
+                                            .filter(|device| !charging && flat_history(device))
+                                            .map(|_| "No drain detected".to_owned())
+                                    });
                                     let low = level.is_some_and(|level| {
                                         snapshot
                                             .thresholds
@@ -720,10 +790,15 @@ impl Dashboard {
             |r| r.charging,
         );
         let estimate = recorded.and_then(|i| current_forecast(snapshot, i, charging, now));
-        let duration = runtime_estimate(reading, estimate.and_then(|fit| fit.eta()), charging, now);
-        let endpoint =
-            duration.and_then(|duration| now.checked_add(i64::try_from(duration.as_secs()).ok()?));
-        let eta = duration.map(format_battery_eta);
+        let projection = runtime_projection(
+            reading,
+            estimate,
+            self.live_at.unwrap_or(snapshot.data.generated_at),
+            now,
+        );
+        let endpoint = projection.map(|projection| projection.end_at);
+        let eta = projection.map(|projection| format_battery_eta(projection.remaining(now)));
+        let uses_live_eta = projection.is_some_and(|projection| projection.live);
         let at = device.map(|device| device.last_at);
         let last_reading = at.map_or_else(
             || "No recorded history".into(),
@@ -773,7 +848,7 @@ impl Dashboard {
                             })),
                         (if charging { "Time to full" } else { "Time remaining" }, eta,
                             endpoint.map(|end| format!("{} around {}", if charging { "Full" } else { "Empty" }, platform::summary_date(end)))),
-                        (if charging { "Charge rate" } else { "Discharge rate" }, estimate.map(|fit| fit.rate_label()),
+                        (if charging { "Charge rate" } else if uses_live_eta { "History discharge rate" } else { "Discharge rate" }, estimate.map(|fit| fit.rate_label()),
                             estimate.map(|fit| format!("Since {}", platform::summary_date(fit.start_at)))
                                 .or_else(|| device.filter(|device| !charging && flat_history(device)).map(|_| "No drain detected".to_owned()))),
                     ].into_iter().enumerate().map(|(i, (label, value, detail))| {
@@ -791,8 +866,12 @@ impl Dashboard {
                                 .id(("history-metric", i))
                                 .font_family("Consolas")
                                 .line_height(px(if compact { 22. } else { 28. }))
-                                .when(i == 2, |value| value.tooltip(|window, cx| {
-                                    Tooltip::new("Change in battery percentage points per unit of time.").build(window, cx)
+                                .when(i == 2, |value| value.tooltip(move |window, cx| {
+                                    Tooltip::new(if uses_live_eta {
+                                        "Rate from recorded history. The forecast follows the live ETA."
+                                    } else {
+                                        "Change in battery percentage points per unit of time."
+                                    }).build(window, cx)
                                 })))
                             .child(caption(detail.unwrap_or_else(|| " ".into()), p).truncate())
                     })),
@@ -801,7 +880,7 @@ impl Dashboard {
     fn trend(
         &mut self,
         snapshot: &Arc<Snapshot>,
-        viewport: ChartViewport,
+        viewport: ChartViewport<'_>,
         p: Colors,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -816,8 +895,7 @@ impl Dashboard {
             .collect();
         visible.sort_by_key(|&i| self.history.color_slot(&snapshot.data.devices[i].identity));
         let interval = self.history.selection;
-        let show_forecast_legend =
-            self.history.forecast_enabled && self.history.forecasts.iter().any(|on| *on);
+        let show_forecast_legend = !viewport.projections.is_empty();
         let chart = cx.weak_entity();
         let state = &self.history;
         type DisplayOption = (&'static str, bool, fn(&mut State));
@@ -849,7 +927,6 @@ impl Dashboard {
             "Select time range"
         };
         let can_reset_zoom = state.zoom.is_some();
-        let forecasts = state.forecast_enabled.then_some(state.forecasts);
         let view_menu = button(
             "chart-view",
             if state.fit_levels {
@@ -883,22 +960,6 @@ impl Dashboard {
                 menu = menu.item(item("Reset zoom", None, |s| s.zoom = None));
             }
 
-            if let Some(forecasts) = forecasts {
-                menu = menu.separator().label("Forecast lines");
-                for (index, (label, checked)) in
-                    FORECAST_NAMES.into_iter().zip(forecasts).enumerate()
-                {
-                    let chart = chart.clone();
-                    menu = menu.item(chart_menu_item(label, Some(checked), p).on_click(
-                        move |_, _, cx| {
-                            let _ = chart.update(cx, |this, cx| {
-                                this.history.forecasts[index] = !this.history.forecasts[index];
-                                cx.notify();
-                            });
-                        },
-                    ));
-                }
-            }
             menu
         });
         let toolbar = div()
@@ -938,9 +999,6 @@ impl Dashboard {
                             .checked(self.history.forecast_enabled)
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 this.history.forecast_enabled = *on;
-                                if *on && !this.history.forecasts.iter().any(|enabled| *enabled) {
-                                    this.history.forecasts = [true; 3];
-                                }
                                 cx.notify();
                             })),
                     ),
@@ -1544,22 +1602,46 @@ fn current_forecast(
         .find(|fit| fit.latest.c == charging && forecast_available(*fit, now))
 }
 
-fn runtime_estimate(
+fn runtime_projection(
     reading: Option<LiveReading>,
-    history_end: Option<i64>,
-    charging: bool,
+    fit: Option<Forecast>,
+    live_at: i64,
     now: i64,
-) -> Option<Duration> {
+) -> Option<Projection> {
     if reading.is_some_and(|reading| reading.level.value() == Some(100)) {
         return None;
     }
-    if !charging {
-        if let Some(seconds) = reading.and_then(|reading| reading.remaining_seconds) {
-            return Some(Duration::from_secs(seconds));
+    if let Some(reading) = reading.filter(|reading| !reading.charging) {
+        if let (Some(level @ 1..=99), Some(seconds)) =
+            (reading.level.value(), reading.remaining_seconds)
+        {
+            let start_at = live_at.min(now);
+            let end_at = start_at.checked_add(i64::try_from(seconds).ok()?)?;
+            return (end_at > now).then_some(Projection {
+                start_at,
+                end_at,
+                level,
+                target: 0,
+                live: true,
+            });
         }
     }
-    let remaining = history_end?.checked_sub(now)?;
-    Some(Duration::from_secs(u64::try_from(remaining).ok()?))
+    let fit = fit?;
+    let level = fit.latest.p?;
+    if reading.is_some_and(|reading| {
+        reading.charging != fit.latest.c
+            || reading.level.value().is_some_and(|value| value != level)
+    }) {
+        return None;
+    }
+    let end_at = fit.eta()?;
+    (end_at > now).then_some(Projection {
+        start_at: fit.latest.t,
+        level,
+        end_at,
+        target: fit.endpoint(),
+        live: false,
+    })
 }
 
 fn flat_history(device: &DashboardDevice) -> bool {
@@ -1591,35 +1673,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discharge_eta_prefers_the_tray_estimate_over_history() {
+    fn live_projection_preserves_the_tray_duration_and_endpoint_across_renders() {
         let reading = LiveReading {
             level: LiveLevel::Exact(52),
             charging: false,
             remaining_seconds: Some(5_401),
         };
-        let eta = runtime_estimate(Some(reading), Some(28_800), false, 0).unwrap();
-        assert_eq!(format_battery_eta(eta), "1h 31m");
+        let projection = runtime_projection(Some(reading), None, 100, 120).unwrap();
+        assert_eq!(format_battery_eta(projection.remaining(120)), "1h 31m");
         assert_eq!(
-            runtime_estimate(None, Some(28_800), false, 0),
-            Some(Duration::from_secs(28_800))
+            (
+                projection.start_at,
+                projection.end_at,
+                projection.level,
+                projection.target
+            ),
+            (100, 5_501, 52, 0)
         );
+        assert_eq!(
+            runtime_projection(Some(reading), None, 100, 240).map(|p| p.end_at),
+            Some(5_501)
+        );
+        assert!(runtime_projection(Some(reading), None, 100, 5_501).is_none());
     }
 
     #[test]
-    fn time_to_full_uses_charging_history_and_full_devices_omit_eta() {
-        let charging = LiveReading {
-            level: LiveLevel::Exact(68),
-            charging: true,
-            remaining_seconds: None,
-        };
-        assert_eq!(
-            runtime_estimate(Some(charging), Some(1_200), true, 0),
-            Some(Duration::from_secs(1_200))
-        );
+    fn full_devices_omit_live_eta() {
         let full = LiveReading {
             level: LiveLevel::Exact(100),
-            ..charging
+            charging: false,
+            remaining_seconds: Some(3600),
         };
-        assert_eq!(runtime_estimate(Some(full), Some(1_200), true, 0), None);
+        assert!(runtime_projection(Some(full), None, 0, 0).is_none());
+    }
+
+    #[test]
+    fn fitted_axis_only_includes_the_visible_part_of_a_forecast() {
+        let projection = Projection {
+            start_at: 100,
+            end_at: 200,
+            level: 50,
+            target: 0,
+            live: false,
+        };
+        assert_eq!(
+            projection.levels_in(TimeRange {
+                start: 130,
+                end: 150
+            }),
+            Some((25, 35))
+        );
+        assert_eq!(projection.levels_in(TimeRange { start: 50, end: 90 }), None);
     }
 }

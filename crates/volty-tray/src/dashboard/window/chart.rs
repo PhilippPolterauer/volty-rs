@@ -2,12 +2,6 @@ use super::super::model::{
     DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS, SECONDS_PER_DAY,
 };
 
-pub(in crate::dashboard) const FORECAST_NAMES: [&str; 3] = [
-    "Since last charge",
-    "Current discharge rate",
-    "Current charging rate",
-];
-
 pub(in crate::dashboard) struct Chart {
     pub(in crate::dashboard) charging: Vec<(i64, i64)>,
     pub(in crate::dashboard) forecasts: [Option<Forecast>; 3],

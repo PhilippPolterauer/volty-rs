@@ -151,6 +151,7 @@ pub(super) fn open(
                         settings,
                         signals,
                         live,
+                        live_at: None,
                         theme,
                         days,
                         page,
@@ -258,6 +259,7 @@ struct Dashboard {
     fixture_cleanup: bool,
     title_ready: bool,
     live: Option<Vec<LiveDevice>>,
+    live_at: Option<i64>,
     snapshot: Option<Arc<Snapshot>>,
     loading: bool,
     refresh_pending: bool,
@@ -304,6 +306,7 @@ impl Dashboard {
             let live = signals.take_live(|| {});
             let pending: Vec<_> = signals.receive.try_iter().collect();
             if let Some(LiveUpdate(live)) = live {
+                self.live_at = crate::history::unix_now().ok();
                 self.live = live;
             }
             if changed {

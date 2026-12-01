@@ -18,8 +18,7 @@ use crate::dashboard::{
 
 use super::super::UI_FONT_FAMILY;
 use super::{
-    forecast_available, platform, series_color, ChartViewport, Colors, Dashboard, Snapshot,
-    TimeRange,
+    platform, series_color, ChartViewport, Colors, Dashboard, Projection, Snapshot, TimeRange,
 };
 
 const LEFT_INSET: f32 = 122.;
@@ -33,12 +32,17 @@ impl Dashboard {
         &mut self,
         snapshot: &Arc<Snapshot>,
         visible: &[usize],
-        viewport: ChartViewport,
+        viewport: ChartViewport<'_>,
         p: Colors,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let ChartViewport { full, range, now } = viewport;
+        let ChartViewport {
+            full,
+            range,
+            now,
+            projections,
+        } = viewport;
         let state = &self.history;
         let pinned = (|| {
             if !state.preview_readings {
@@ -65,17 +69,12 @@ impl Dashboard {
                 })
                 .collect(),
             range,
-            now,
             colors: p,
             focused: state.focused.clone(),
             selection: state.selection,
             markers: !state.hide_markers,
             cadence: state.cadence.clone(),
-            forecasts: if state.forecast_enabled {
-                state.forecasts
-            } else {
-                [false; 3]
-            },
+            projections: projections.to_vec(),
             charging: !state.hide_charging,
             thresholds: !state.hide_thresholds,
             fit_levels: state.fit_levels,
@@ -89,8 +88,16 @@ impl Dashboard {
                 })
                 .flatten()
                 .and_then(|i| {
-                    super::current_forecast(snapshot, i, snapshot.data.devices[i].charging, now)
-                        .map(|fit| (i, fit))
+                    let device = &snapshot.data.devices[i];
+                    let charging = self
+                        .live
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|live| live.identity == device.identity)
+                        .and_then(|live| live.reading)
+                        .map_or(device.charging && device.online, |reading| reading.charging);
+                    super::current_forecast(snapshot, i, charging, now).map(|fit| (i, fit))
                 }),
             bridge_gaps: state.bridge_gaps,
         };
@@ -355,13 +362,12 @@ struct Plot {
     snapshot: Arc<Snapshot>,
     visible: Vec<(usize, Hsla)>,
     range: TimeRange,
-    now: i64,
     colors: Colors,
     focused: Option<String>,
     selection: Option<TimeRange>,
     markers: bool,
     cadence: Vec<Option<i64>>,
-    forecasts: [bool; 3],
+    projections: Vec<(usize, Projection)>,
     charging: bool,
     thresholds: bool,
     fit_levels: bool,
@@ -381,7 +387,7 @@ struct Geometry {
     graph: Bounds<Pixels>,
     scale: (u8, u8),
     fit_levels: bool,
-    forecasts: [bool; 3],
+    projections: Vec<(usize, Projection)>,
     paths: Vec<Option<gpui::Path<Pixels>>>,
     labels: Vec<EndLabel>,
 }
@@ -429,6 +435,14 @@ fn battery_y(graph: Bounds<Pixels>, (low, high): (u8, u8), level: u8) -> Pixels 
 }
 
 impl Plot {
+    fn projection(&self, device: usize) -> Option<Projection> {
+        let index = self
+            .projections
+            .binary_search_by_key(&device, |(index, _)| *index)
+            .ok()?;
+        Some(self.projections[index].1)
+    }
+
     fn same_static_inputs(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.snapshot, &other.snapshot)
             && self.visible == other.visible
@@ -437,25 +451,12 @@ impl Plot {
             && self.focused == other.focused
             && self.selection == other.selection
             && self.markers == other.markers
-            && self.forecasts == other.forecasts
+            && self.projections == other.projections
             && self.charging == other.charging
             && self.thresholds == other.thresholds
             && self.fit_levels == other.fit_levels
             && self.bridge_gaps == other.bridge_gaps
             && self.fit_overlay == other.fit_overlay
-            && self.visible.iter().all(|&(i, _)| {
-                self.snapshot.charts[i]
-                    .forecasts
-                    .into_iter()
-                    .zip(self.forecasts)
-                    .all(|(fit, enabled)| {
-                        !enabled
-                            || fit.is_none_or(|fit| {
-                                forecast_available(fit, self.now)
-                                    == forecast_available(fit, other.now)
-                            })
-                    })
-            })
     }
     fn samples<'a>(&self, device: &'a DashboardDevice, neighbors: bool) -> &'a [DashboardPoint] {
         let first = device.points.partition_point(|p| p.t < self.range.start);
@@ -477,7 +478,7 @@ impl Plot {
                 && cached.range == self.range
                 && cached.graph == graph
                 && cached.fit_levels == self.fit_levels
-                && cached.forecasts == self.forecasts
+                && cached.projections == self.projections
         }) {
             return std::cell::Ref::map(current, |cache| cache.as_ref().unwrap());
         }
@@ -487,18 +488,15 @@ impl Plot {
             let mut bounds = None::<(u8, u8)>;
             for &(i, _) in &self.visible {
                 let points = self.samples(&self.snapshot.data.devices[i], false);
-                let forecasts = self.snapshot.charts[i]
-                    .forecasts
+                let forecast_levels = self
+                    .projection(i)
+                    .and_then(|projection| projection.levels_in(self.range))
                     .into_iter()
-                    .zip(self.forecasts)
-                    .filter_map(|(fit, enabled)| {
-                        fit.filter(|fit| enabled && forecast_available(*fit, self.now))
-                    })
-                    .flat_map(|fit| [fit.latest.p, Some(fit.endpoint())]);
+                    .flat_map(|(low, high)| [Some(low), Some(high)]);
                 for level in points
                     .iter()
                     .map(|point| point.p)
-                    .chain(forecasts)
+                    .chain(forecast_levels)
                     .flatten()
                 {
                     let level = level.min(100);
@@ -569,7 +567,7 @@ impl Plot {
             graph,
             scale,
             fit_levels: self.fit_levels,
-            forecasts: self.forecasts,
+            projections: self.projections.clone(),
             paths,
             labels,
         });
@@ -774,7 +772,6 @@ impl Plot {
                 );
             }
             for (row, &(i, color)) in self.visible.iter().enumerate() {
-                let chart = &self.snapshot.charts[i];
                 let device = &self.snapshot.data.devices[i];
                 let focused = Some(device.identity.as_str()) == focus;
                 let ink = color.opacity(if focused { 1. } else { 0.72 });
@@ -818,21 +815,12 @@ impl Plot {
                         }
                     }
                 }
-                for fit in chart
-                    .forecasts
-                    .into_iter()
-                    .zip(self.forecasts)
-                    .filter_map(|(fit, on)| fit.filter(|f| on && forecast_available(*f, self.now)))
-                {
-                    if let (Some(at), Some(level)) = (fit.eta(), fit.latest.p) {
-                        dashed_line(
-                            window,
-                            point(x(fit.latest.t), y(level)),
-                            point(x(at), y(fit.endpoint())),
-                            ink.opacity(0.72),
-                            5.,
-                            9.,
-                        );
+                if let Some(projection) = self.projection(i) {
+                    let start = point(x(projection.start_at), y(projection.level));
+                    let end = point(x(projection.end_at), y(projection.target));
+                    dashed_line(window, start, end, ink.opacity(0.72), 5., 9.);
+                    if projection.live && graph.contains(&start) {
+                        dot(window, start, 2.4, ink);
                     }
                 }
             }
