@@ -579,9 +579,21 @@ impl Plot {
         let recorded_end = self.snapshot.data.generated_at;
         if !self.projections.is_empty() && recorded_end < self.range.end {
             let boundary = x(recorded_end).max(graph.left());
-            span(window, graph, boundary, graph.right(), p.raised.opacity(0.7));
+            span(
+                window,
+                graph,
+                boundary,
+                graph.right(),
+                p.raised.opacity(0.7),
+            );
             if recorded_end > self.range.start {
-                span(window, graph, boundary, boundary + px(1.), p.muted.opacity(0.42));
+                span(
+                    window,
+                    graph,
+                    boundary,
+                    boundary + px(1.),
+                    p.muted.opacity(0.42),
+                );
             }
             if graph.right() - boundary > px(95.) {
                 text_at(
