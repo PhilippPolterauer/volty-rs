@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    button, caption, heading, left_accent, panel, segment, segmented, Colors, Dashboard,
-    DashboardBackend, Page, SettingsPreview,
+    button, caption, heading, panel, segment, segmented, Colors, Dashboard, DashboardBackend, Page,
+    SettingsPreview,
 };
 use crate::dashboard::{
     management::SettingsData,
@@ -664,16 +664,20 @@ impl Dashboard {
                     let active = category == index;
                     div()
                         .id(("settings-category", index))
-                        .relative()
                         .flex()
                         .items_center()
                         .h(px(34.))
-                        .pl_3()
+                        .pl(px(9.))
+                        .border_l(px(3.))
+                        .border_color(if active {
+                            p.accent
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .rounded_md()
                         .cursor_pointer()
                         .bg(if active { p.raised } else { p.canvas })
                         .hover(move |style| style.bg(p.raised))
-                        .child(left_accent(p, p.accent, active))
                         .child(caption(title, p).when(active, |label| label.text_color(p.text)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings.category = index;

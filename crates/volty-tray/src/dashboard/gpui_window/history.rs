@@ -21,9 +21,7 @@ use gpui_component::{
     Selectable,
 };
 
-use super::{
-    button, caption, heading, left_accent, panel, Colors, Dashboard, HistoryPreview, Snapshot,
-};
+use super::{button, caption, heading, panel, Colors, Dashboard, HistoryPreview, Snapshot};
 use crate::dashboard::{
     live::{LiveDevice, LiveLevel},
     model::{DashboardData, DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
@@ -528,6 +526,8 @@ impl Dashboard {
                                     });
                                     panel(p)
                                         .p_2()
+                                        .pl(px(6.))
+                                        .border_l(px(3.))
                                         .gap_1()
                                         .when(compact, |card| card.w(px(198.)).py_1())
                                         .relative()
@@ -537,7 +537,6 @@ impl Dashboard {
                                         } else {
                                             p.surface
                                         })
-                                        .child(left_accent(p, accent, active))
                                         .id(gpui::SharedString::from(format!("device-card-{id}")))
                                         .tooltip({
                                             let label = format!("Focus {name}");

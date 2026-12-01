@@ -631,7 +631,7 @@ impl Render for Dashboard {
                             .items_center()
                             .gap_3()
                             .shadow_md()
-                            .child(left_accent(palette, palette.accent, true))
+                            .child(left_accent(palette.accent))
                             .child(div().min_w_0().child(message.clone()))
                             .child(
                                 button("dismiss-status", "×", palette, false, true)
@@ -793,7 +793,7 @@ fn segment(
         .when(selected && enabled, |button| button.text_color(p.accent))
 }
 
-fn left_accent(p: Colors, color: Hsla, active: bool) -> Div {
+fn left_accent(color: Hsla) -> Div {
     div()
         .absolute()
         .left_0()
@@ -801,7 +801,7 @@ fn left_accent(p: Colors, color: Hsla, active: bool) -> Div {
         .bottom_1()
         .w(px(3.))
         .rounded_full()
-        .bg(if active { color } else { p.surface.opacity(0.) })
+        .bg(color)
 }
 
 fn panel(p: Colors) -> Div {
