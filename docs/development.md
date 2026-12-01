@@ -48,6 +48,7 @@ profile's dependency cache.
 
 ```powershell
 ./scripts/ui-preview.ps1 History
+./scripts/ui-preview.ps1 -ScreenshotSet "target/dashboard-screenshots"
 ./scripts/ui-preview.ps1 Manage -Theme Light -NoBuild
 ./scripts/ui-preview.ps1 Cleanup -Narrow -NoBuild -Screenshot "$env:TEMP/volty-cleanup.png"
 ./scripts/ui-preview.ps1 Settings -Size 1024x760 -NoBuild
@@ -62,6 +63,15 @@ scenarios with the already-built executable. `-Screenshot` waits for the
 requested content and saves the native window as PNG. `-Size` takes logical
 pixels. It sets the dashboard client area or the Settings outer window.
 `-Narrow` selects 700 × 560.
+
+`-ScreenshotSet` builds once and captures the main dashboard pages and their
+important states at Volty's default window size (1240 × 960 logical pixels).
+The set includes both states of the hover inspector and Readings table, the
+expanded chart, empty history, the cleanup confirmation, all four Settings
+sections, invalid Settings, and About. Captures use the client area at the
+display's DPI and include Volty's custom title bar.
+Use `-Theme Light` for the light set or `-NoBuild` to reuse a current preview
+build. The command prints each PNG path and closes its preview when done.
 
 `Typography` compares the current Verdana treatment with other weights, sizes,
 contrasts, and fonts using the selected theme.

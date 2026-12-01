@@ -12,11 +12,27 @@ param(
     [switch] $Empty,
     [switch] $NoBuild,
     [switch] $Stop,
-    [string] $Screenshot
+    [switch] $ClientArea,
+    [string] $Screenshot,
+    [string] $ScreenshotSet,
+    [ValidateSet('readings-expanded', 'readings-collapsed', 'chart-expanded')]
+    [string] $HistoryState,
+    [ValidateSet('appearance', 'battery-colors', 'startup')]
+    [string] $SettingsSection
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Volty UI previews require Windows.' }
+if ($ScreenshotSet -and ($PSBoundParameters.ContainsKey('View') -or $Size -or $Narrow -or
+        $Empty -or $HistoryState -or $SettingsSection -or $Screenshot -or $Stop)) {
+    throw '-ScreenshotSet selects its own scenarios and uses the default Volty window size.'
+}
+if ($SettingsSection -and $View -ne 'Settings') {
+    throw '-SettingsSection requires the Settings preview.'
+}
+if ($HistoryState -and ($View -ne 'History' -or $Empty)) {
+    throw '-HistoryState requires the populated History preview.'
+}
 if ($Narrow -and $Size) { throw 'Choose either -Narrow or -Size.' }
 if ($Empty -and $View -eq 'Cleanup') { throw 'The cleanup preview requires sample history.' }
 if ($Size) {
@@ -65,12 +81,44 @@ if (-not $NoBuild) {
     Stop-Preview
 }
 
+if ($ScreenshotSet) {
+    $directory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScreenshotSet)
+    [void] [IO.Directory]::CreateDirectory($directory)
+    $scenarios = @(
+        @{ View = 'History'; File = 'history' }
+        @{ View = 'History'; File = 'history-readings-expanded'; HistoryState = 'readings-expanded' }
+        @{ View = 'History'; File = 'history-readings-collapsed'; HistoryState = 'readings-collapsed' }
+        @{ View = 'History'; File = 'history-chart-expanded'; HistoryState = 'chart-expanded' }
+        @{ View = 'History'; File = 'history-empty'; Empty = $true }
+        @{ View = 'Manage'; File = 'manage-data' }
+        @{ View = 'Cleanup'; File = 'cleanup-confirmation' }
+        @{ View = 'Settings'; File = 'settings-battery-alerts' }
+        @{ View = 'Settings'; File = 'settings-appearance'; SettingsSection = 'appearance' }
+        @{ View = 'Settings'; File = 'settings-battery-colors'; SettingsSection = 'battery-colors' }
+        @{ View = 'Settings'; File = 'settings-startup'; SettingsSection = 'startup' }
+        @{ View = 'InvalidSettings'; File = 'settings-validation' }
+        @{ View = 'About'; File = 'about' }
+    )
+    try {
+        foreach ($scenario in $scenarios) {
+            $file = $scenario.File
+            $scenario.Remove('File')
+            & $PSCommandPath @scenario -Theme $Theme -NoBuild -ClientArea -Screenshot (Join-Path $directory "$file.png")
+        }
+    } finally {
+        Stop-Preview
+    }
+    return
+}
+
 $viewName = $View.ToLowerInvariant()
 if ($View -eq 'InvalidSettings') { $viewName = 'invalid-settings' }
 if ($Narrow) { $Size = '700x560' }
 $arguments = @('ui-preview', $viewName, '--theme', $Theme.ToLowerInvariant())
 if ($Size) { $arguments += @('--size', $Size) }
 if ($Empty) { $arguments += '--empty' }
+if ($HistoryState) { $arguments += @('--history-state', $HistoryState) }
+if ($SettingsSection) { $arguments += @('--settings-section', $SettingsSection) }
 
 $launch = [Diagnostics.Stopwatch]::StartNew()
 $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Normal -PassThru
@@ -88,8 +136,17 @@ public static class VoltyUiPreviewCapture
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point { public int X, Y; }
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetClientRect(IntPtr window, out Rect bounds);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool ClientToScreen(IntPtr window, ref Point point);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
@@ -121,6 +178,16 @@ try {
     if (-not [VoltyUiPreviewCapture]::GetWindowRect($window, [ref] $bounds)) {
         throw 'Could not get the preview window bounds.'
     }
+    if ($ClientArea) {
+        $client = [VoltyUiPreviewCapture+Rect]::new()
+        $origin = [VoltyUiPreviewCapture+Point]::new()
+        if (-not [VoltyUiPreviewCapture]::GetClientRect($window, [ref] $client) -or
+            -not [VoltyUiPreviewCapture]::ClientToScreen($window, [ref] $origin)) {
+            throw 'Could not get the preview client area.'
+        }
+        $crop = [Drawing.Rectangle]::new($origin.X - $bounds.Left, $origin.Y - $bounds.Top,
+            $client.Right - $client.Left, $client.Bottom - $client.Top)
+    }
 } finally {
     if ($dpi -ne [IntPtr]::Zero) { [void] [VoltyUiPreviewCapture]::SetThreadDpiAwarenessContext($dpi) }
 }
@@ -141,7 +208,16 @@ try {
     } finally {
         $graphics.Dispose()
     }
-    $bitmap.Save($destination, [Drawing.Imaging.ImageFormat]::Png)
+    if ($ClientArea) {
+        $cropped = $bitmap.Clone($crop, $bitmap.PixelFormat)
+        try {
+            $cropped.Save($destination, [Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $cropped.Dispose()
+        }
+    } else {
+        $bitmap.Save($destination, [Drawing.Imaging.ImageFormat]::Png)
+    }
 } finally {
     $bitmap.Dispose()
 }

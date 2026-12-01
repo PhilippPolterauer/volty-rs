@@ -26,13 +26,12 @@ pub struct FileLogger {
 
 impl FileLogger {
     pub fn open(level: LogLevel) -> io::Result<Self> {
-        let app_data = std::env::var_os("APPDATA").ok_or_else(|| {
+        let directory = log_directory().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "could not determine the user application data folder",
             )
         })?;
-        let directory = PathBuf::from(app_data).join("Volty");
         fs::create_dir_all(&directory).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -237,6 +236,10 @@ impl FileLogger {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+pub(crate) fn log_directory() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("Volty"))
 }
 
 fn daily_log_path(directory: &Path, date: &str) -> PathBuf {

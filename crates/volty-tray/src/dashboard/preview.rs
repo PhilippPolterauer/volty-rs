@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    gpui_window::{self, Preview},
+    gpui_window::{self, HistoryPreview, Preview, SettingsPreview},
     live::{LiveDevice, LiveLevel, LiveReading},
     management::DashboardBackend,
     window,
@@ -22,7 +22,9 @@ use super::{
 
 const USAGE: &str =
     "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about|typography]
-                       [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty]";
+                       [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty]
+                       [--history-state readings-expanded|readings-collapsed|chart-expanded]
+                       [--settings-section appearance|battery-colors|startup]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
@@ -40,6 +42,8 @@ struct Options {
     theme: AppTheme,
     size: Option<[u32; 2]>,
     empty: bool,
+    history_state: Option<HistoryPreview>,
+    settings_section: Option<SettingsPreview>,
 }
 
 impl Options {
@@ -66,6 +70,8 @@ impl Options {
             theme: AppTheme::Dark,
             size: None,
             empty: false,
+            history_state: None,
+            settings_section: None,
         };
         while let Some(arg) = args.next() {
             match arg {
@@ -77,11 +83,35 @@ impl Options {
                         .ok_or_else(|| invalid("Theme must be dark, light, or system"))?
                 }
                 "--size" => options.size = Some(parse_size(args.next().unwrap_or_default())?),
+                "--history-state" => {
+                    options.history_state = Some(match args.next() {
+                        Some("readings-expanded") => HistoryPreview::ReadingsExpanded,
+                        Some("readings-collapsed") => HistoryPreview::ReadingsCollapsed,
+                        Some("chart-expanded") => HistoryPreview::ChartExpanded,
+                        _ => return Err(invalid("Invalid history state")),
+                    });
+                }
+                "--settings-section" => {
+                    options.settings_section = Some(match args.next() {
+                        Some("appearance") => SettingsPreview::Appearance,
+                        Some("battery-colors") => SettingsPreview::BatteryColors,
+                        Some("startup") => SettingsPreview::Startup,
+                        _ => return Err(invalid("Invalid settings section")),
+                    });
+                }
                 value => return Err(invalid(format!("Unknown preview option {value:?}"))),
             }
         }
         if options.empty && options.view == View::Cleanup {
             return Err(invalid("The cleanup preview requires sample history"));
+        }
+        if options.history_state.is_some() && (options.view != View::History || options.empty) {
+            return Err(invalid(
+                "History states require the populated History preview",
+            ));
+        }
+        if options.settings_section.is_some() && options.view != View::Settings {
+            return Err(invalid("Settings sections require the Settings preview"));
         }
         Ok(options)
     }
@@ -127,6 +157,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             cleanup: options.view == View::Cleanup,
             invalid_settings: options.view == View::InvalidSettings,
             typography: options.view == View::Typography,
+            history_state: options.history_state,
+            settings_section: options.settings_section,
         }),
     )
 }
@@ -304,6 +336,12 @@ mod tests {
         assert!(Options::parse(&["cleanup".into(), "--empty".into()]).is_err());
         assert_eq!(parse_size("700x520").unwrap(), [700, 520]);
         assert!(parse_size("200x520").is_err());
+        let parse = |args: &[&str]| {
+            Options::parse(&args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>())
+        };
+        assert!(parse(&["history", "--history-state", "readings-collapsed"]).is_ok());
+        assert!(parse(&["manage", "--history-state", "readings-collapsed"]).is_err());
+        assert!(parse(&["history", "--empty", "--history-state", "chart-expanded"]).is_err());
     }
 
     #[test]

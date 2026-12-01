@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     button, caption, heading, left_accent, panel, segment, segmented, Colors, Dashboard,
-    DashboardBackend, Page,
+    DashboardBackend, Page, SettingsPreview,
 };
 use crate::dashboard::{
     management::SettingsData,
@@ -67,6 +67,7 @@ impl State {
         wake: impl Fn() + Send + 'static,
         backend: Arc<DashboardBackend>,
         invalid_fixture: bool,
+        preview_section: Option<SettingsPreview>,
     ) -> io::Result<Self> {
         Ok(Self {
             worker: Worker::start(wake, backend)?,
@@ -85,7 +86,12 @@ impl State {
             icon_preview: None,
             icon_level: 52,
             scroll: ScrollHandle::new(),
-            category: 0,
+            category: match preview_section {
+                None => 0,
+                Some(SettingsPreview::Appearance) => 1,
+                Some(SettingsPreview::BatteryColors) => 2,
+                Some(SettingsPreview::Startup) => 3,
+            },
         })
     }
 

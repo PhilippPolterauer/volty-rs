@@ -19,12 +19,14 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use super::{button, caption, heading, left_accent, panel, Colors, Dashboard, Snapshot};
+use super::{
+    button, caption, heading, left_accent, panel, Colors, Dashboard, HistoryPreview, Snapshot,
+};
 use crate::dashboard::{
     live::{LiveDevice, LiveLevel},
-    model::{DashboardData, DashboardPoint, SECONDS_PER_DAY},
+    model::{DashboardData, DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
     window::{
-        chart::{forecast_available, voltage, TimeRange, FORECAST_NAMES},
+        chart::{forecast_available, voltage, Forecast, TimeRange, FORECAST_NAMES},
         platform,
         worker::Export,
     },
@@ -39,8 +41,11 @@ pub(super) struct State {
     query: Option<gpui::Entity<InputState>>,
     plot: Rc<Cell<Bounds<Pixels>>>,
     zoom: Option<TimeRange>,
-    hovered: Option<i64>,
+    inspector: Option<gpui::Entity<plot::Inspector>>,
+    base_chart: Option<gpui::Entity<plot::BaseChart>>,
+    rate_hovered: bool,
     hover_readings_collapsed: bool,
+    preview_readings: bool,
     selecting: bool,
     drag_start: Option<i64>,
     selection: Option<TimeRange>,
@@ -58,6 +63,7 @@ pub(super) struct State {
     expanded: bool,
     collapsed: bool,
     filter: usize,
+    charging_only: bool,
     sort: usize,
     ascending: bool,
     scroll: UniformListScrollHandle,
@@ -80,6 +86,7 @@ struct ChartViewport {
 struct ReadingsKey {
     snapshot: usize,
     filter: usize,
+    charging_only: bool,
     sort: usize,
     focused: Option<String>,
     compared: BTreeSet<String>,
@@ -87,6 +94,20 @@ struct ReadingsKey {
 }
 
 impl State {
+    pub(super) fn with_preview(preview: Option<HistoryPreview>) -> Self {
+        let collapsed = preview == Some(HistoryPreview::ReadingsCollapsed);
+        Self {
+            collapsed,
+            hover_readings_collapsed: collapsed,
+            preview_readings: matches!(
+                preview,
+                Some(HistoryPreview::ReadingsCollapsed | HistoryPreview::ReadingsExpanded)
+            ),
+            expanded: preview == Some(HistoryPreview::ChartExpanded),
+            ..Self::default()
+        }
+    }
+
     fn color_slot(&self, identity: &str) -> usize {
         self.colors.get(identity).copied().unwrap_or(usize::MAX)
     }
@@ -196,14 +217,11 @@ impl State {
     }
 
     fn readings(&mut self, snapshot: &Arc<Snapshot>, range: TimeRange) -> Arc<Vec<Reading>> {
-        let scope = if self.interval_readings {
-            self.selection.unwrap_or(range)
-        } else {
-            range
-        };
+        let scope = self.readings_scope(range);
         let key = ReadingsKey {
             snapshot: Arc::as_ptr(snapshot) as usize,
             filter: self.filter,
+            charging_only: self.charging_only,
             sort: self.sort,
             focused: self.focused.clone(),
             compared: self.compared.clone(),
@@ -216,16 +234,14 @@ impl State {
         }
         let mut rows = Vec::new();
         for (index, device) in snapshot.data.devices.iter().enumerate() {
-            if (self.filter == 1 && self.focused.as_ref() != Some(&device.identity))
-                || (self.filter != 1 && !self.compared.contains(&device.identity))
-            {
+            if !self.includes_device(&device.identity) {
                 continue;
             }
             let first = device.points.partition_point(|point| point.t < scope.start);
             let end = device.points.partition_point(|point| point.t <= scope.end);
             rows.extend(
                 (first..end)
-                    .filter(|&i| self.filter != 2 || device.points[i].c)
+                    .filter(|&i| !self.charging_only || device.points[i].c)
                     .map(|i| (index, i)),
             );
         }
@@ -245,6 +261,22 @@ impl State {
         let rows = Arc::new(rows);
         self.rows = Some((key, Arc::clone(&rows)));
         rows
+    }
+
+    fn readings_scope(&self, range: TimeRange) -> TimeRange {
+        if self.interval_readings {
+            self.selection.unwrap_or(range)
+        } else {
+            range
+        }
+    }
+
+    fn includes_device(&self, identity: &str) -> bool {
+        if self.filter == 1 {
+            self.focused.as_deref() == Some(identity)
+        } else {
+            self.compared.contains(identity)
+        }
     }
 }
 
@@ -278,7 +310,7 @@ impl Dashboard {
             .gap_3()
             .p_3()
             .when(compact, |content| content.pt_1().gap_2())
-            .child(self.summary(&snapshot, now, compact, p))
+            .child(self.summary(&snapshot, now, compact, p, cx))
             .when(!snapshot.data.devices.is_empty(), |div| {
                 div.child(self.trend(&snapshot, ChartViewport { full, range, now }, p, window, cx))
                     .child(self.readings_table(&snapshot, range, p, cx))
@@ -468,6 +500,24 @@ impl Dashboard {
                                         || recorded.is_some_and(|d| d.charging && d.online),
                                         |r| r.charging,
                                     );
+                                    let now = crate::history::unix_now()
+                                        .unwrap_or(snapshot.data.generated_at);
+                                    let runtime = index
+                                        .and_then(|i| current_forecast(snapshot, i, charging, now))
+                                        .and_then(|fit| fit.eta())
+                                        .map(|end| {
+                                            let eta = human_duration(end - now);
+                                            if charging {
+                                                format!("Full in {eta}")
+                                            } else {
+                                                format!("{eta} left")
+                                            }
+                                        })
+                                        .or_else(|| {
+                                            recorded
+                                                .filter(|device| !charging && flat_history(device))
+                                                .map(|_| "No drain detected".to_owned())
+                                        });
                                     let low = level.is_some_and(|level| {
                                         snapshot
                                             .thresholds
@@ -588,13 +638,23 @@ impl Dashboard {
                                                 gpui::relative(level.unwrap_or(0) as f32 / 100.),
                                             ),
                                         ))
+                                        .when_some(runtime, |card, runtime| {
+                                            card.child(caption(runtime, p))
+                                        })
                                 }),
                         ),
                 )
             })
     }
 
-    fn summary(&self, snapshot: &Snapshot, now: i64, compact: bool, p: Colors) -> Div {
+    fn summary(
+        &self,
+        snapshot: &Snapshot,
+        now: i64,
+        compact: bool,
+        p: Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let focused = self.history.focused.as_deref();
         let live = self.live.as_deref().and_then(|devices| {
             devices
@@ -620,13 +680,7 @@ impl Dashboard {
             || device.is_some_and(|d| d.charging && d.online),
             |r| r.charging,
         );
-        let estimate = recorded.and_then(|i| {
-            snapshot.charts[i]
-                .forecasts
-                .into_iter()
-                .flatten()
-                .find(|fit| fit.latest.c == charging && forecast_available(*fit, now))
-        });
+        let estimate = recorded.and_then(|i| current_forecast(snapshot, i, charging, now));
         let endpoint = estimate.and_then(|fit| fit.eta()).or_else(|| {
             (!charging)
                 .then(|| reading.and_then(|r| r.remaining_seconds))
@@ -673,13 +727,26 @@ impl Dashboard {
                     .when(compact, |metrics| metrics.py_1())
                     .children([
                         ("Time online", recorded.map(|i| human_duration(snapshot.charts[i].online_seconds)),
-                            device.map(|d| format!("{} readings in this range", d.points.len()))),
+                            device.map(|d| {
+                                let period = if snapshot.data.window_days == u32::MAX { "of recorded history".to_owned() } else { format!("of {}d", snapshot.data.window_days) };
+                                if compact {
+                                    format!("{period} · {} device readings", d.points.len())
+                                } else {
+                                    format!("{period} · {} readings ({})", d.points.len(), d.name)
+                                }
+                            })),
                         (if charging { "Time to full" } else { "Time remaining" }, eta,
                             endpoint.map(|end| format!("{} around {}", if charging { "Full" } else { "Empty" }, platform::summary_date(end)))),
                         (if charging { "Charge rate" } else { "Discharge rate" }, estimate.map(|fit| fit.rate_label()),
-                            estimate.map(|fit| format!("Since {}", platform::summary_date(fit.start_at)))),
+                            estimate.map(|fit| format!("Since {}", platform::summary_date(fit.start_at)))
+                                .or_else(|| device.filter(|device| !charging && flat_history(device)).map(|_| "No drain detected".to_owned()))),
                     ].into_iter().enumerate().map(|(i, (label, value, detail))| {
                         div()
+                            .id(("history-stat", i))
+                            .when(i == 2 && estimate.is_some(), |card| card.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                this.history.rate_hovered = *hovered;
+                                cx.notify();
+                            })))
                             .flex_1()
                             .min_w_0()
                             .when(i != 0, |metric| metric.pl_3().border_l_1().border_color(p.border))
@@ -747,47 +814,57 @@ impl Dashboard {
         };
         let can_reset_zoom = state.zoom.is_some();
         let forecasts = state.forecast_enabled.then_some(state.forecasts);
-        let view_menu = button("chart-view", "Chart view ▾", p, false, true)
-            .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |mut menu, _, _| {
-                let item = |label, checked, change: fn(&mut State)| {
+        let view_menu = button(
+            "chart-view",
+            if state.fit_levels {
+                "Chart view · Fit ▾"
+            } else {
+                "Chart view ▾"
+            },
+            p,
+            false,
+            true,
+        )
+        .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |mut menu, _, _| {
+            let item = |label, checked, change: fn(&mut State)| {
+                let chart = chart.clone();
+                chart_menu_item(label, checked, p).on_click(move |_, _, cx| {
+                    let _ = chart.update(cx, |this, cx| {
+                        change(&mut this.history);
+                        cx.notify();
+                    });
+                })
+            };
+            for (label, checked, change) in display_options {
+                menu = menu.item(item(label, Some(checked), change));
+            }
+
+            menu = menu
+                .separator()
+                .item(item(expand_label, None, |s| s.expanded = !s.expanded))
+                .item(item(select_label, None, |s| s.selecting = !s.selecting));
+            if can_reset_zoom {
+                menu = menu.item(item("Reset zoom", None, |s| s.zoom = None));
+            }
+
+            if let Some(forecasts) = forecasts {
+                menu = menu.separator().label("Forecast lines");
+                for (index, (label, checked)) in
+                    FORECAST_NAMES.into_iter().zip(forecasts).enumerate()
+                {
                     let chart = chart.clone();
-                    chart_menu_item(label, checked, p).on_click(move |_, _, cx| {
-                        let _ = chart.update(cx, |this, cx| {
-                            change(&mut this.history);
-                            cx.notify();
-                        });
-                    })
-                };
-                for (label, checked, change) in display_options {
-                    menu = menu.item(item(label, Some(checked), change));
+                    menu = menu.item(chart_menu_item(label, Some(checked), p).on_click(
+                        move |_, _, cx| {
+                            let _ = chart.update(cx, |this, cx| {
+                                this.history.forecasts[index] = !this.history.forecasts[index];
+                                cx.notify();
+                            });
+                        },
+                    ));
                 }
-
-                menu = menu
-                    .separator()
-                    .item(item(expand_label, None, |s| s.expanded = !s.expanded))
-                    .item(item(select_label, None, |s| s.selecting = !s.selecting));
-                if can_reset_zoom {
-                    menu = menu.item(item("Reset zoom", None, |s| s.zoom = None));
-                }
-
-                if let Some(forecasts) = forecasts {
-                    menu = menu.separator().label("Forecast lines");
-                    for (index, (label, checked)) in
-                        FORECAST_NAMES.into_iter().zip(forecasts).enumerate()
-                    {
-                        let chart = chart.clone();
-                        menu = menu.item(chart_menu_item(label, Some(checked), p).on_click(
-                            move |_, _, cx| {
-                                let _ = chart.update(cx, |this, cx| {
-                                    this.history.forecasts[index] = !this.history.forecasts[index];
-                                    cx.notify();
-                                });
-                            },
-                        ));
-                    }
-                }
-                menu
-            });
+            }
+            menu
+        });
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -797,13 +874,19 @@ impl Dashboard {
             .child(super::segmented(p).children(
                 [(1, "24h"), (7, "7d"), (30, "30d"), (u32::MAX, "All")].map(|(days, label)| {
                     super::segment(format!("days-{days}"), label, p, self.days == days, true)
+                        .when(self.days == days, |button| {
+                            button.bg(p.accent.opacity(0.20)).text_color(p.text)
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.days != days {
                                 this.days = days;
                                 this.history.zoom = None;
                                 this.history.selection = None;
                                 this.history.interval_readings = false;
-                                this.history.hovered = None;
+                                if let Some(inspector) = &this.history.inspector {
+                                    inspector
+                                        .update(cx, |inspector, cx| inspector.set_cursor(None, cx));
+                                }
                                 this.refresh();
                                 cx.notify();
                             }
@@ -833,52 +916,9 @@ impl Dashboard {
         panel(p)
             .relative()
             .child(toolbar)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .children(visible.iter().map(|&i| {
-                        let device = &snapshot.data.devices[i];
-                        let color = series_color(self.history.color_slot(&device.identity), p.dark);
-                        let focused = self.history.focused.as_deref() == Some(&device.identity);
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(17.)).h(plot::trace_width(focused)).bg(color))
-                            .child(caption(device.name.clone(), p))
-                    }))
-                    .when(show_forecast_legend, |legend| {
-                        legend.child(caption("Dashed · Forecast", p))
-                    })
-                    .when(!state.hide_charging, |legend| {
-                        legend.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().size(px(9.)).bg(charging_color(p).opacity(0.35)))
-                                .child(caption("Charging", p)),
-                        )
-                    })
-                    .when(
-                        visible.iter().any(|&i| {
-                            state.focused.as_deref()
-                                == Some(snapshot.data.devices[i].identity.as_str())
-                        }),
-                        |legend| {
-                            legend.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(div().size(px(9.)).bg(p.muted.opacity(0.15)))
-                                    .child(caption("Focused offline (inferred)", p)),
-                            )
-                        },
-                    ),
-            )
+            .when(show_forecast_legend, |panel| {
+                panel.child(caption("Dashed · Forecast", p))
+            })
             .child(plot)
             .when_some(interval, |view, interval| {
                 view.child(
@@ -935,7 +975,17 @@ impl Dashboard {
         let data = Arc::clone(snapshot);
         let displayed = Arc::clone(&rows);
         let order = self.history.ascending;
-        let selected = self.history.selected.clone();
+        let scope = self.history.readings_scope(range);
+        let selected = self
+            .history
+            .selected
+            .as_ref()
+            .filter(|(identity, point)| {
+                self.history.includes_device(identity)
+                    && (scope.start..=scope.end).contains(&point.t)
+                    && (!self.history.charging_only || point.c)
+            })
+            .cloned();
         let selected_copy = selected.clone();
         let entity = cx.weak_entity();
         let table = uniform_list("recorded-rows", count, move |indices, _, _| {
@@ -992,10 +1042,22 @@ impl Dashboard {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(heading("Readings", 16.))
-                    .child(caption(format!("{count} rows"), p))
+                    .child(
+                        div()
+                            .id("readings-heading")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .child(heading("Readings", 16.))
+                            .child(caption(format!("{count} rows"), p))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history.collapsed = !this.history.collapsed;
+                                cx.notify();
+                            })),
+                    )
                     .children(
-                        ["Visible devices", "Focused device", "Charging"]
+                        ["Visible devices", "Focused device"]
                             .into_iter()
                             .enumerate()
                             .map(|(i, label)| {
@@ -1009,6 +1071,7 @@ impl Dashboard {
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.history.filter = i;
+                                        this.history.selected = None;
                                         cx.notify();
                                     },
                                 ))
@@ -1016,16 +1079,32 @@ impl Dashboard {
                     )
                     .child(
                         button(
+                            "readings-charging",
+                            "Charging only",
+                            p,
+                            self.history.charging_only,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.history.charging_only = !this.history.charging_only;
+                            this.history.selected = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button(
                             "export",
                             if self.history.exporting {
                                 "Exporting…"
                             } else {
-                                "Export CSV…"
+                                "↓"
                             },
                             p,
                             false,
                             enabled,
                         )
+                        .tooltip("Export CSV")
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 if enabled {
@@ -1044,38 +1123,38 @@ impl Dashboard {
                         )),
                     )
                     .child(
-                        button(
-                            "copy-reading",
-                            "Copy reading",
-                            p,
-                            false,
-                            selected_copy.is_some(),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if let Some((identity, reading)) = &selected_copy {
-                                cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                    "{}\t{}\t{}\t{}\t{}",
-                                    platform::date(reading.t),
-                                    identity,
-                                    percent(reading.p),
-                                    voltage(reading.v),
-                                    reading.c
-                                )));
-                            }
-                        })),
+                        button("copy-reading", "⧉", p, false, selected_copy.is_some())
+                            .tooltip(if selected_copy.is_some() {
+                                "Copy reading"
+                            } else {
+                                "Select a row to copy"
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if let Some((identity, reading)) = &selected_copy {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                        "{}\t{}\t{}\t{}\t{}",
+                                        platform::date(reading.t),
+                                        identity,
+                                        percent(reading.p),
+                                        voltage(reading.v),
+                                        reading.c
+                                    )));
+                                }
+                            })),
                     )
                     .child(
                         button(
                             "collapse",
-                            if self.history.collapsed {
-                                "Expand"
-                            } else {
-                                "Collapse"
-                            },
+                            if self.history.collapsed { "⌄" } else { "⌃" },
                             p,
                             false,
                             true,
                         )
+                        .tooltip(if self.history.collapsed {
+                            "Expand readings"
+                        } else {
+                            "Collapse readings"
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.history.collapsed = !this.history.collapsed;
                             cx.notify();
@@ -1253,6 +1332,34 @@ fn human_duration(seconds: i64) -> String {
     } else {
         format!("{minutes}m")
     }
+}
+
+fn current_forecast(
+    snapshot: &Snapshot,
+    device: usize,
+    charging: bool,
+    now: i64,
+) -> Option<Forecast> {
+    snapshot.charts[device]
+        .forecasts
+        .into_iter()
+        .flatten()
+        .find(|fit| fit.latest.c == charging && forecast_available(*fit, now))
+}
+
+fn flat_history(device: &DashboardDevice) -> bool {
+    let Some(level) = device.latest_percent else {
+        return false;
+    };
+    let mut recorded = device
+        .points
+        .iter()
+        .rev()
+        .take_while(|point| !point.c)
+        .filter_map(|point| point.p);
+    recorded.next() == Some(level)
+        && recorded.next() == Some(level)
+        && recorded.all(|point| point == level)
 }
 
 fn series_color(index: usize, dark: bool) -> Hsla {

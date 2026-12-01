@@ -1,14 +1,19 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{
-    canvas, div, fill, font, point, prelude::*, px, quad, rgb, size, Bounds, ContentMask, Context,
-    FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
+    canvas, div, fill, font, point, prelude::*, px, quad, rgb, size, AppContext, Bounds,
+    ContentMask, Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun,
+    Window,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
 use crate::dashboard::{
     model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS},
-    window::chart::nearest,
+    window::chart::{nearest, Forecast},
 };
 
 use super::super::UI_FONT_FAMILY;
@@ -18,13 +23,14 @@ use super::{
 };
 
 const LEFT_INSET: f32 = 122.;
-const RIGHT_INSET: f32 = 51.;
+const RIGHT_INSET: f32 = 150.;
+const LABEL_HEIGHT: f32 = 17.;
 const TOP_INSET: f32 = 7.;
 const READINGS_INSET: f32 = 9.;
 
 impl Dashboard {
     pub(super) fn plot_element(
-        &self,
+        &mut self,
         snapshot: &Arc<Snapshot>,
         visible: &[usize],
         viewport: ChartViewport,
@@ -34,6 +40,19 @@ impl Dashboard {
     ) -> impl IntoElement + use<> {
         let ChartViewport { full, range, now } = viewport;
         let state = &self.history;
+        let pinned = (|| {
+            if !state.preview_readings {
+                return None;
+            }
+            snapshot
+                .data
+                .devices
+                .iter()
+                .map(|device| device.last_at)
+                .max()
+                .map(|latest| latest.saturating_sub(3600))
+                .filter(|at| (range.start..=range.end).contains(at))
+        })();
         let plot = Plot {
             snapshot: Arc::clone(snapshot),
             visible: visible
@@ -50,8 +69,6 @@ impl Dashboard {
             colors: p,
             focused: state.focused.clone(),
             selection: state.selection,
-            cursor: state.hovered,
-            readings_collapsed: state.hover_readings_collapsed,
             markers: !state.hide_markers,
             cadence: state.cadence.clone(),
             forecasts: if state.forecast_enabled {
@@ -63,6 +80,18 @@ impl Dashboard {
             thresholds: !state.hide_thresholds,
             fit_levels: state.fit_levels,
             geometry: state.geometry.clone(),
+            fit_overlay: state
+                .rate_hovered
+                .then(|| {
+                    visible.iter().copied().find(|&i| {
+                        state.focused.as_deref() == Some(snapshot.data.devices[i].identity.as_str())
+                    })
+                })
+                .flatten()
+                .and_then(|i| {
+                    super::current_forecast(snapshot, i, snapshot.data.devices[i].charging, now)
+                        .map(|fit| (i, fit))
+                }),
             bridge_gaps: state.bridge_gaps,
         };
         let bounds = state.plot.clone();
@@ -82,6 +111,44 @@ impl Dashboard {
             41. + visible.len() as f32 * 21.
         };
         let being_selected = state.selecting;
+        let collapsed = state.hover_readings_collapsed;
+        let plot = Rc::new(plot);
+        let inspector = self
+            .history
+            .inspector
+            .get_or_insert_with(|| {
+                cx.new(|_| Inspector {
+                    plot: plot.clone(),
+                    graph_height: graph,
+                    at: None,
+                    pinned,
+                    collapsed,
+                })
+            })
+            .clone();
+        inspector.update(cx, |inspector, _| {
+            inspector.plot = plot.clone();
+            inspector.graph_height = graph;
+            inspector.pinned = pinned;
+        });
+        let leaving = inspector.clone();
+        let cached = self.history.base_chart.as_ref().filter(|base| {
+            let base = base.read(cx);
+            base.graph_height == graph && base.plot.same_static_inputs(&plot)
+        });
+        let base = if let Some(base) = cached {
+            base.clone()
+        } else {
+            // GPUI caches the view by entity ID. Replace it in this frame when
+            // the plot changes, including changes that keep the same bounds.
+            let base = cx.new(|_| BaseChart {
+                plot,
+                graph_height: graph,
+                bounds,
+            });
+            self.history.base_chart = Some(base.clone());
+            base
+        };
         div()
             .id("history-plot")
             .relative()
@@ -89,75 +156,8 @@ impl Dashboard {
             .w_full()
             .h(px(graph + activity))
             .when(being_selected, |view| view.cursor_crosshair())
-            .child(
-                canvas(
-                    move |area, _, _| {
-                        let graph = Bounds {
-                            origin: area.origin + point(px(LEFT_INSET), px(TOP_INSET)),
-                            size: size(
-                                (area.size.width - px(LEFT_INSET + RIGHT_INSET)).max(px(1.)),
-                                px(graph - 31.),
-                            ),
-                        };
-                        bounds.set(graph);
-                        graph
-                    },
-                    move |area, graph, window, cx| plot.paint(area, graph, window, cx),
-                )
-                .size_full(),
-            )
-            .when(state.hovered.is_some() && !visible.is_empty(), |view| {
-                let collapsed = state.hover_readings_collapsed;
-                view.child(
-                    div()
-                        .id("hover-readings-control")
-                        .absolute()
-                        .right(px(RIGHT_INSET + 6.))
-                        .top(px(TOP_INSET + READINGS_INSET + 3.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            Button::new("toggle-hover-readings")
-                                .custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(p.raised)
-                                        .border(p.border)
-                                        .hover(p.border),
-                                )
-                                .size(px(24.))
-                                .p_0()
-                                .border_1()
-                                .rounded_md()
-                                .tooltip(if collapsed {
-                                    "Show readings"
-                                } else {
-                                    "Hide readings"
-                                })
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, window, _| {
-                                            let center = bounds.center();
-                                            let direction = if collapsed { -1. } else { 1. };
-                                            let offset = px(2. * direction);
-                                            let mut path = PathBuilder::stroke(px(1.5));
-                                            path.move_to(center + point(-offset, -px(4.)));
-                                            path.line_to(center + point(offset, px(0.)));
-                                            path.line_to(center + point(-offset, px(4.)));
-                                            if let Ok(path) = path.build() {
-                                                window.paint_path(path, p.text);
-                                            }
-                                        },
-                                    )
-                                    .size(px(12.)),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.history.hover_readings_collapsed =
-                                        !this.history.hover_readings_collapsed;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+            .child(gpui::AnyView::from(base).cached(div().size_full().style().clone()))
+            .child(inspector.clone())
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     let bounds = this.history.plot.get();
@@ -174,18 +174,16 @@ impl Dashboard {
                             start: start.min(end),
                             end: start.max(end),
                         });
-                    }
-                    if this.history.hovered != at || this.history.drag_start.is_some() {
-                        this.history.hovered = at;
                         cx.notify();
                     }
+                    inspector.update(cx, |hover, cx| hover.set_cursor(at, cx));
                 }),
             )
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered && this.history.hovered.take().is_some() {
-                    cx.notify();
+            .on_hover(move |hovered, _, cx| {
+                if !hovered {
+                    leaving.update(cx, |hover, cx| hover.set_cursor(None, cx));
                 }
-            }))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -240,6 +238,119 @@ impl Dashboard {
     }
 }
 
+pub(super) struct BaseChart {
+    plot: Rc<Plot>,
+    graph_height: f32,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl gpui::Render for BaseChart {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let plot = self.plot.clone();
+        let height = self.graph_height;
+        let bounds = self.bounds.clone();
+        canvas(
+            move |area, _, _| {
+                let graph = chart_bounds(area, height);
+                bounds.set(graph);
+                graph
+            },
+            move |area, graph, window, cx| plot.paint(area, graph, window, cx),
+        )
+        .size_full()
+    }
+}
+
+pub(super) struct Inspector {
+    plot: Rc<Plot>,
+    graph_height: f32,
+    at: Option<i64>,
+    pinned: Option<i64>,
+    collapsed: bool,
+}
+
+impl Inspector {
+    pub(super) fn set_cursor(&mut self, at: Option<i64>, cx: &mut Context<Self>) {
+        if self.at != at {
+            self.at = at;
+            cx.notify();
+        }
+    }
+}
+
+impl gpui::Render for Inspector {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let at = self.pinned.or(self.at);
+        let plot = self.plot.clone();
+        let painted = plot.clone();
+        let p = plot.colors;
+        let collapsed = self.collapsed;
+        let graph_height = self.graph_height;
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                canvas(
+                    move |area, _, _| chart_bounds(area, graph_height),
+                    move |area, graph, window, cx| {
+                        painted.paint_hover(area, graph, at, collapsed, window, cx)
+                    },
+                )
+                .size_full(),
+            )
+            .when(at.is_some() && !plot.visible.is_empty(), |view| {
+                view.child(
+                    div()
+                        .id("hover-readings-control")
+                        .absolute()
+                        .right(px(RIGHT_INSET + 6.))
+                        .top(px(TOP_INSET + READINGS_INSET + 3.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(("toggle-hover-readings", usize::from(collapsed)))
+                                .custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .color(p.raised)
+                                        .border(p.border)
+                                        .hover(p.border),
+                                )
+                                .size(px(24.))
+                                .p_0()
+                                .border_1()
+                                .rounded_md()
+                                .tooltip(if collapsed {
+                                    "Show chart inspector"
+                                } else {
+                                    "Hide chart inspector"
+                                })
+                                .child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, window, _| {
+                                            let center = bounds.center();
+                                            let direction = if collapsed { -1. } else { 1. };
+                                            let offset = px(2. * direction);
+                                            let mut path = PathBuilder::stroke(px(1.5));
+                                            path.move_to(center + point(-offset, -px(4.)));
+                                            path.line_to(center + point(offset, px(0.)));
+                                            path.line_to(center + point(-offset, px(4.)));
+                                            if let Ok(path) = path.build() {
+                                                window.paint_path(path, p.text);
+                                            }
+                                        },
+                                    )
+                                    .size(px(12.)),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.collapsed = !this.collapsed;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+    }
+}
+
 struct Plot {
     snapshot: Arc<Snapshot>,
     visible: Vec<(usize, Hsla)>,
@@ -248,8 +359,6 @@ struct Plot {
     colors: Colors,
     focused: Option<String>,
     selection: Option<TimeRange>,
-    cursor: Option<i64>,
-    readings_collapsed: bool,
     markers: bool,
     cadence: Vec<Option<i64>>,
     forecasts: [bool; 3],
@@ -258,6 +367,7 @@ struct Plot {
     fit_levels: bool,
     bridge_gaps: bool,
     geometry: GeometryCache,
+    fit_overlay: Option<(usize, Forecast)>,
 }
 
 #[derive(Clone, Default)]
@@ -273,6 +383,44 @@ struct Geometry {
     fit_levels: bool,
     forecasts: [bool; 3],
     paths: Vec<Option<gpui::Path<Pixels>>>,
+    labels: Vec<EndLabel>,
+}
+
+struct EndLabel {
+    anchor: Point<Pixels>,
+    row: Pixels,
+    text: String,
+    color: Hsla,
+}
+
+fn space_labels(labels: &mut [EndLabel], top: Pixels, bottom: Pixels) {
+    labels.sort_by(|a, b| a.anchor.y.to_f64().total_cmp(&b.anchor.y.to_f64()));
+    let gap = px(LABEL_HEIGHT);
+    let mut next = top;
+    for label in &mut *labels {
+        label.row = label.anchor.y.max(next);
+        next = label.row + gap;
+    }
+    let mut next = bottom;
+    for label in labels.iter_mut().rev() {
+        label.row = label.row.min(next);
+        next = label.row - gap;
+    }
+}
+
+fn chart_bounds(area: Bounds<Pixels>, height: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        area.origin + point(px(LEFT_INSET), px(TOP_INSET)),
+        size(
+            (area.size.width - px(LEFT_INSET + RIGHT_INSET)).max(px(1.)),
+            px(height - 31.),
+        ),
+    )
+}
+
+fn time_x(range: TimeRange, graph: Bounds<Pixels>, at: i64) -> Pixels {
+    graph.left()
+        + graph.size.width * ((at - range.start) as f64 / (range.end - range.start) as f64) as f32
 }
 
 fn battery_y(graph: Bounds<Pixels>, (low, high): (u8, u8), level: u8) -> Pixels {
@@ -281,6 +429,34 @@ fn battery_y(graph: Bounds<Pixels>, (low, high): (u8, u8), level: u8) -> Pixels 
 }
 
 impl Plot {
+    fn same_static_inputs(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.snapshot, &other.snapshot)
+            && self.visible == other.visible
+            && self.range == other.range
+            && self.colors == other.colors
+            && self.focused == other.focused
+            && self.selection == other.selection
+            && self.markers == other.markers
+            && self.forecasts == other.forecasts
+            && self.charging == other.charging
+            && self.thresholds == other.thresholds
+            && self.fit_levels == other.fit_levels
+            && self.bridge_gaps == other.bridge_gaps
+            && self.fit_overlay == other.fit_overlay
+            && self.visible.iter().all(|&(i, _)| {
+                self.snapshot.charts[i]
+                    .forecasts
+                    .into_iter()
+                    .zip(self.forecasts)
+                    .all(|(fit, enabled)| {
+                        !enabled
+                            || fit.is_none_or(|fit| {
+                                forecast_available(fit, self.now)
+                                    == forecast_available(fit, other.now)
+                            })
+                    })
+            })
+    }
     fn samples<'a>(&self, device: &'a DashboardDevice, neighbors: bool) -> &'a [DashboardPoint] {
         let first = device.points.partition_point(|p| p.t < self.range.start);
         let last = device.points.partition_point(|p| p.t <= self.range.end);
@@ -362,6 +538,29 @@ impl Plot {
                 path.build().ok()
             })
             .collect();
+        let mut labels: Vec<_> = self
+            .visible
+            .iter()
+            .filter_map(|&(i, color)| {
+                let device = &self.snapshot.data.devices[i];
+                let (sample, level) = self
+                    .samples(device, false)
+                    .iter()
+                    .rev()
+                    .find_map(|sample| Some((sample, sample.p?)))?;
+                Some(EndLabel {
+                    anchor: point(x(sample.t), battery_y(graph, scale, level)),
+                    row: px(0.),
+                    text: format!("{level}% · {}", device.name),
+                    color,
+                })
+            })
+            .collect();
+        let capacity = (f32::from(graph.size.height) / LABEL_HEIGHT)
+            .floor()
+            .max(1.) as usize;
+        labels.truncate(capacity);
+        space_labels(&mut labels, graph.top() + px(8.), graph.bottom() - px(8.));
         *self.geometry.0.borrow_mut() = Some(Geometry {
             snapshot: Arc::clone(&self.snapshot),
             visible: self.visible.clone(),
@@ -372,6 +571,7 @@ impl Plot {
             fit_levels: self.fit_levels,
             forecasts: self.forecasts,
             paths,
+            labels,
         });
         std::cell::Ref::map(self.geometry.0.borrow(), |cache| cache.as_ref().unwrap())
     }
@@ -383,12 +583,7 @@ impl Plot {
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
-        let x = |at: i64| {
-            graph.left()
-                + graph.size.width
-                    * ((at - self.range.start) as f64 / (self.range.end - self.range.start) as f64)
-                        as f32
-        };
+        let x = |at| time_x(self.range, graph, at);
         let geometry = self.geometry(graph, x);
         let (low, high) = geometry.scale;
         let y = |level: u8| battery_y(graph, geometry.scale, level);
@@ -408,20 +603,40 @@ impl Plot {
                     graph,
                     x(session.start),
                     x(session.end),
-                    p.muted.opacity(0.09),
+                    p.muted.opacity(0.045),
                 );
             }
         }
         if self.charging {
-            for &(i, _) in &self.visible {
+            for &(i, color) in &self.visible {
                 for &(start, end) in &self.snapshot.charts[i].charging {
-                    span(
-                        window,
-                        graph,
-                        x(start),
-                        x(end),
-                        charging_color.opacity(0.23),
-                    );
+                    if start >= self.range.end || end <= self.range.start {
+                        continue;
+                    }
+                    let left = x(start).max(graph.left());
+                    let right = x(end).min(graph.right());
+                    if Some(i) == focused {
+                        span(window, graph, left, right, charging_color.opacity(0.15));
+                        span(
+                            window,
+                            graph,
+                            left,
+                            (left + px(2.)).min(right),
+                            charging_color,
+                        );
+                    } else {
+                        let rail = Bounds::new(
+                            point(graph.left(), graph.bottom() - px(4.)),
+                            size(graph.size.width, px(3.)),
+                        );
+                        span(
+                            window,
+                            rail,
+                            left,
+                            (right.max(left + px(2.))).min(graph.right()),
+                            color,
+                        );
+                    }
                 }
             }
         }
@@ -452,11 +667,26 @@ impl Plot {
                 cx,
             );
         }
-        for (at, label) in platform::chart_ticks(
+        let ticks = platform::chart_ticks(
             self.range.start,
             self.range.end,
             f32::from(graph.size.width),
-        ) {
+        );
+        let guides = if self.range.end - self.range.start <= 31 * super::SECONDS_PER_DAY {
+            platform::midnight_guides(self.range.start, self.range.end)
+        } else {
+            ticks.iter().map(|(at, _)| *at).collect()
+        };
+        for at in guides {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(x(at), graph.top()),
+                    size(px(1.), graph.size.height + px(3.)),
+                ),
+                p.muted.opacity(0.16),
+            ));
+        }
+        for (at, label) in ticks {
             text_at(
                 label,
                 point(x(at), graph.bottom() + px(5.)),
@@ -496,6 +726,33 @@ impl Plot {
             );
         }
         window.with_content_mask(Some(ContentMask { bounds: graph }), |window| {
+            if let Some((i, fit)) = self.fit_overlay {
+                let device = &self.snapshot.data.devices[i];
+                let first = device
+                    .points
+                    .partition_point(|sample| sample.t < fit.start_at);
+                if let Some((start, end)) = device
+                    .points
+                    .get(first)
+                    .and_then(|sample| sample.p.zip(fit.latest.p))
+                {
+                    span(
+                        window,
+                        graph,
+                        x(fit.start_at),
+                        x(fit.latest.t),
+                        p.accent.opacity(0.13),
+                    );
+                    dashed_line(
+                        window,
+                        point(x(fit.start_at), y(start)),
+                        point(x(fit.latest.t), y(end)),
+                        p.accent,
+                        6.,
+                        10.,
+                    );
+                }
+            }
             let focus = self.focused.as_deref();
             let recorded_end = self.snapshot.data.generated_at;
             if recorded_end < self.range.end {
@@ -541,7 +798,10 @@ impl Plot {
                     }
                 }
                 let mut last_marker = None::<Point<Pixels>>;
-                for sample in samples.iter().filter(|point| point.c || self.markers) {
+                for sample in samples
+                    .iter()
+                    .filter(|point| if point.c { focused } else { self.markers })
+                {
                     if let Some(level) = sample.p {
                         let center = point(x(sample.t), y(level));
                         if last_marker.is_none_or(|last| {
@@ -577,52 +837,35 @@ impl Plot {
                 }
             }
         });
-        let mut labels: Vec<(Pixels, Pixels)> = Vec::new();
-        for &(i, color) in &self.visible {
-            let device = &self.snapshot.data.devices[i];
-            let last = device
-                .points
-                .partition_point(|sample| sample.t <= self.range.end);
-            let Some(sample) = device.points[..last]
-                .iter()
-                .rev()
-                .find(|sample| sample.p.is_some())
-            else {
-                continue;
-            };
-            if !(self.range.start..=self.range.end).contains(&sample.t) {
-                continue;
+        for label in &geometry.labels {
+            let elbow = point(graph.right() + px(4.), label.anchor.y);
+            let line_end = point(graph.right() + px(10.), label.row);
+            let mut leader = PathBuilder::stroke(px(1.));
+            if graph.right() - label.anchor.x <= px(24.) {
+                leader.move_to(label.anchor);
+                leader.line_to(elbow);
+                leader.line_to(line_end);
+                if let Ok(path) = leader.build() {
+                    window.paint_path(path, label.color.opacity(0.45));
+                }
             }
-            let level = sample.p.unwrap();
-            let center = point(x(sample.t), y(level));
-            dot(window, center, 2.7, color);
-            let right_aligned = center.x - graph.left() >= px(172.).min(graph.size.width / 2.);
-            let label_x = if right_aligned {
-                center.x - px(6.)
-            } else {
-                center.x + px(6.)
-            };
-            let label_y = [-12., 12., -28., 28.]
-                .into_iter()
-                .map(|offset| center.y - px(8.) + px(offset))
-                .find(|at| {
-                    *at >= graph.top() - px(8.)
-                        && *at <= graph.bottom() - px(5.)
-                        && labels.iter().all(|&(x, y)| {
-                            (x - label_x).abs() >= px(172.) || (y - *at).abs() >= px(15.)
-                        })
-                });
-            if let Some(label_y) = label_y {
-                labels.push((label_x, label_y));
-                text_at(
-                    format!("{level}% · {}", device.name),
-                    point(label_x, label_y),
-                    if right_aligned { 1. } else { 0. },
-                    color,
-                    window,
-                    cx,
+            dot(window, label.anchor, 2.7, label.color);
+            let origin = point(graph.right() + px(14.), label.row - px(8.));
+            let mut runs = vec![plot_text_run(&label.text, label.color)];
+            let font_size = px(11.5);
+            let text = window
+                .text_system()
+                .line_wrapper(runs[0].font.clone(), font_size)
+                .truncate_line(
+                    label.text.clone().into(),
+                    px(RIGHT_INSET - 14.),
+                    "…",
+                    &mut runs,
                 );
-            }
+            let shaped = window
+                .text_system()
+                .shape_line(text, font_size, &runs, None);
+            let _ = shaped.paint(origin, px(16.), window, cx);
         }
         let activity_y = graph.bottom() + px(38.);
         let offline_color = rgb(if p.dark { 0x536579 } else { 0x8a98a7 }).into();
@@ -644,7 +887,7 @@ impl Plot {
                 window,
                 cx,
             );
-            let mut left = graph.right() - px(292.);
+            let mut left = area.right() - px(292.);
             for (label, color, width) in [
                 ("Online", online_color, 68.),
                 ("Charging", charging_color, 80.),
@@ -696,7 +939,6 @@ impl Plot {
             );
             dot(window, point(area.left() + px(4.), top + px(9.)), 3., color);
             window.paint_quad(fill(track, p.canvas));
-            let mut active_span = None;
             for session in &device.sessions {
                 let fill = if session.online {
                     online_color
@@ -704,21 +946,53 @@ impl Plot {
                     offline_color
                 };
                 span(window, track, x(session.start), x(session.end), fill);
-                if self
-                    .cursor
-                    .is_some_and(|at| (session.start..session.end).contains(&at))
-                {
-                    active_span = Some((session.start, session.end));
-                }
             }
             if self.charging {
                 for &(start, end) in &self.snapshot.charts[i].charging {
                     span(window, track, x(start), x(end), charging_color);
-                    if self.cursor.is_some_and(|at| (start..end).contains(&at)) {
-                        active_span = Some((start, end));
-                    }
                 }
             }
+        }
+    }
+
+    fn paint_hover(
+        &self,
+        area: Bounds<Pixels>,
+        graph: Bounds<Pixels>,
+        at: Option<i64>,
+        collapsed: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let Some(at) = at.filter(|at| (self.range.start..=self.range.end).contains(at)) else {
+            return;
+        };
+        let x = |at| time_x(self.range, graph, at);
+        let geometry = self.geometry(graph, x);
+        let y = |level| battery_y(graph, geometry.scale, level);
+        let p = self.colors;
+        let activity_y = graph.bottom() + px(38.);
+        for (row, &(i, _)) in self.visible.iter().enumerate() {
+            let device = &self.snapshot.data.devices[i];
+            let session = device
+                .sessions
+                .get(device.sessions.partition_point(|session| session.end <= at))
+                .filter(|session| session.start <= at)
+                .map(|session| (session.start, session.end));
+            let charging = &self.snapshot.charts[i].charging;
+            let active_span = if self.charging {
+                charging
+                    .get(charging.partition_point(|&(_, end)| end <= at))
+                    .copied()
+                    .filter(|&(start, _)| start <= at)
+                    .or(session)
+            } else {
+                session
+            };
+            let track = Bounds::new(
+                point(graph.left(), activity_y + px(24. + row as f32 * 21.)),
+                size(graph.size.width, px(15.)),
+            );
             if let Some((start, end)) = active_span {
                 let left = x(start).max(track.left());
                 let right = x(end).min(track.right());
@@ -737,9 +1011,6 @@ impl Plot {
                 }
             }
         }
-        if let Some(at) = self
-            .cursor
-            .filter(|at| (self.range.start..=self.range.end).contains(at))
         {
             let cursor_x = x(at);
             let bottom = if self.visible.is_empty() {
@@ -768,9 +1039,12 @@ impl Plot {
                 .map(|&(i, color)| {
                     let device = &self.snapshot.data.devices[i];
                     let (sample, value) = inspection(device, at, self.cadence[i]);
-                    if let Some(sample) = sample
-                        .filter(|sample| (self.range.start..=self.range.end).contains(&sample.t))
-                    {
+                    if let Some(sample) = sample.filter(|sample| {
+                        !collapsed
+                            && (!sample.c
+                                || self.focused.as_deref() == Some(device.identity.as_str()))
+                            && (self.range.start..=self.range.end).contains(&sample.t)
+                    }) {
                         let center = point(x(sample.t), y(sample.p.unwrap()));
                         dot(window, center, 4., p.canvas);
                         dot(window, center, 2.9, color);
@@ -778,7 +1052,7 @@ impl Plot {
                     (&device.name, color, value)
                 })
                 .collect();
-            if self.readings_collapsed || readings.is_empty() {
+            if collapsed || readings.is_empty() {
                 return;
             }
             window.paint_quad(quad(
@@ -983,6 +1257,29 @@ fn dashed_line(
     step: f32,
 ) {
     let delta = end - start;
+    let bounds = window.content_mask().bounds;
+    let mut from = 0.0_f32;
+    let mut to = 1.0_f32;
+    for (origin, step, low, high) in [
+        (start.x, delta.x, bounds.left(), bounds.right()),
+        (start.y, delta.y, bounds.top(), bounds.bottom()),
+    ] {
+        if step == px(0.) {
+            if origin < low || origin > high {
+                return;
+            }
+        } else {
+            let a = f32::from(low - origin) / f32::from(step);
+            let b = f32::from(high - origin) / f32::from(step);
+            from = from.max(a.min(b));
+            to = to.min(a.max(b));
+        }
+    }
+    if from >= to {
+        return;
+    }
+    let start = start + delta * from;
+    let delta = delta * (to - from);
     let length = f32::from(delta.x).hypot(f32::from(delta.y));
     let mut path = PathBuilder::stroke(px(1.2));
     let mut distance = 0.;
@@ -1004,17 +1301,7 @@ fn text_at(
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
-    let runs = [TextRun {
-        len: text.len(),
-        font: gpui::Font {
-            weight: FontWeight::NORMAL,
-            ..font(UI_FONT_FAMILY)
-        },
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }];
+    let runs = [plot_text_run(&text, color)];
     let shaped = window
         .text_system()
         .shape_line(text.into(), px(12.), &runs, None);
@@ -1026,10 +1313,41 @@ fn text_at(
     );
 }
 
+fn plot_text_run(text: &str, color: Hsla) -> TextRun {
+    TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: FontWeight::NORMAL,
+            ..font(UI_FONT_FAMILY)
+        },
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dashboard::model::DashboardSession;
+
+    #[test]
+    fn clustered_endpoint_labels_stay_inside_the_plot() {
+        for (anchors, expected) in [
+            ([1., 3., 4.], [8., 25., 42.]),
+            ([96., 98., 99.], [58., 75., 92.]),
+        ] {
+            let mut labels = anchors.map(|y| EndLabel {
+                anchor: point(px(0.), px(y)),
+                row: px(0.),
+                text: String::new(),
+                color: rgb(0).into(),
+            });
+            space_labels(&mut labels, px(8.), px(92.));
+            assert_eq!(labels.map(|label| label.row), expected.map(px));
+        }
+    }
 
     fn sample(t: i64, level: Option<u8>) -> DashboardPoint {
         DashboardPoint {

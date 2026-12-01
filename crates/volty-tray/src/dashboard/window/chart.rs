@@ -14,7 +14,7 @@ pub(in crate::dashboard) struct Chart {
     pub(in crate::dashboard) online_seconds: i64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(in crate::dashboard) struct Forecast {
     pub(in crate::dashboard) start_at: i64,
     pub(in crate::dashboard) latest: DashboardPoint,

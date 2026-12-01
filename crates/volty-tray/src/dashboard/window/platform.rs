@@ -360,6 +360,32 @@ fn unix_time(time: &SYSTEMTIME) -> Option<i64> {
     })
 }
 
+pub(in crate::dashboard) fn midnight_guides(start: i64, end: i64) -> Vec<i64> {
+    const DAY: i64 = 86_400;
+    let Some(wall_start) = local_time(start).as_ref().and_then(unix_time) else {
+        return vec![];
+    };
+    let Some(wall_end) = local_time(end).as_ref().and_then(unix_time) else {
+        return vec![];
+    };
+    let first = wall_start.div_euclid(DAY) * DAY;
+    (first..=wall_end)
+        .step_by(DAY as usize)
+        .filter_map(|wall| {
+            let local = utc_time(wall)?;
+            let mut utc = SYSTEMTIME::default();
+            // SAFETY: null selects the system zone. Input and output have separate storage.
+            if unsafe { TzSpecificLocalTimeToSystemTimeEx(ptr::null(), &local, &mut utc) } == 0 {
+                return None;
+            }
+            unix_time(&utc).filter(|&at| {
+                (start..=end).contains(&at)
+                    && local_time(at).as_ref().and_then(unix_time) == Some(wall)
+            })
+        })
+        .collect()
+}
+
 pub(in crate::dashboard) fn chart_ticks(start: i64, end: i64, width: f32) -> Vec<(i64, String)> {
     const HOUR: i64 = 3600;
     const DAY: i64 = 24 * HOUR;
@@ -451,6 +477,19 @@ pub(in crate::dashboard) fn chart_ticks(start: i64, end: i64, width: f32) -> Vec
 #[cfg(test)]
 mod tick_tests {
     use super::*;
+
+    #[test]
+    fn midnight_guides_are_independent_of_label_spacing() {
+        let start = 1_792_824_400; // A range spanning the autumn DST transition in Europe.
+        let end = start + 7 * 86_400;
+        let guides = midnight_guides(start, end);
+        assert!((6..=8).contains(&guides.len()));
+        assert!(guides.iter().all(|&at| {
+            local_time(at)
+                .is_some_and(|time| time.wHour == 0 && time.wMinute == 0 && time.wSecond == 0)
+        }));
+        assert!(guides.len() > chart_ticks(start, end, 300.).len());
+    }
 
     #[test]
     fn chart_ticks_are_calendar_aligned_unique_and_width_aware() {

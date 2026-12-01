@@ -35,6 +35,22 @@ pub(super) struct Preview {
     pub(super) cleanup: bool,
     pub(super) invalid_settings: bool,
     pub(super) typography: bool,
+    pub(super) history_state: Option<HistoryPreview>,
+    pub(super) settings_section: Option<SettingsPreview>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryPreview {
+    ReadingsExpanded,
+    ReadingsCollapsed,
+    ChartExpanded,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SettingsPreview {
+    Appearance,
+    BatteryColors,
+    Startup,
 }
 
 pub(super) fn open(
@@ -65,10 +81,12 @@ pub(super) fn open(
         wake,
         Arc::clone(&backend),
         preview.as_ref().is_some_and(|p| p.invalid_settings),
+        preview.as_ref().and_then(|p| p.settings_section),
     )?;
     let fixture_cleanup = preview.as_ref().is_some_and(|p| p.cleanup);
     let typography = preview.as_ref().is_some_and(|p| p.typography);
     let fixture = preview.is_some();
+    let history_preview = preview.as_ref().and_then(|p| p.history_state);
     let live = preview.map(|p| p.live);
     let mut brand = image::load_from_memory_with_format(
         include_bytes!("../../assets/dashboard/brand.png"),
@@ -140,7 +158,7 @@ pub(super) fn open(
                         close_after_export: false,
                         status: None,
                         confirmation: None,
-                        history: Default::default(),
+                        history: history::State::with_preview(history_preview),
                         manage: Default::default(),
                         title_ready: false,
                     };
@@ -534,7 +552,9 @@ impl Render for Dashboard {
             )
             .when(!self.typography, |header| {
                 header.child(
-                    button("header-more", "More ▾", palette, false, true)
+                    button("header-more", "⋯", palette, false, true)
+                        .tooltip("More options")
+                        .mr_3()
                         .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |menu, _, _| {
                             let dashboard = more.clone();
                             menu.item(PopupMenuItem::new("About Volty").on_click(
@@ -544,6 +564,18 @@ impl Render for Dashboard {
                                     });
                                 },
                             ))
+                            .item(PopupMenuItem::new("Help").on_click(|_, _, cx| {
+                                cx.open_url("https://github.com/PhilippPolterauer/volty-rs#readme");
+                            }))
+                            .item(
+                                PopupMenuItem::new("Logs").on_click(|_, _, cx| {
+                                    if let Some(directory) =
+                                        crate::logging::log_directory().filter(|path| path.is_dir())
+                                    {
+                                        cx.reveal_path(&directory);
+                                    }
+                                }),
+                            )
                         }),
                 )
             })
@@ -617,7 +649,7 @@ fn window_control(
         .child(glyph)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Colors {
     canvas: Hsla,
     surface: Hsla,
