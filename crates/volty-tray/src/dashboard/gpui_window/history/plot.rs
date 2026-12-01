@@ -18,7 +18,8 @@ use crate::dashboard::{
 
 use super::super::UI_FONT_FAMILY;
 use super::{
-    platform, series_color, ChartViewport, Colors, Dashboard, Projection, Snapshot, TimeRange,
+    platform, series_color, ChartViewport, Colors, Dashboard, ForecastKind, Projection, Snapshot,
+    TimeRange,
 };
 
 const LEFT_INSET: f32 = 122.;
@@ -40,7 +41,6 @@ impl Dashboard {
         let ChartViewport {
             full,
             range,
-            now,
             projections,
         } = viewport;
         let state = &self.history;
@@ -79,26 +79,12 @@ impl Dashboard {
             thresholds: !state.hide_thresholds,
             fit_levels: state.fit_levels,
             geometry: state.geometry.clone(),
-            fit_overlay: state
-                .rate_hovered
-                .then(|| {
-                    visible.iter().copied().find(|&i| {
-                        state.focused.as_deref() == Some(snapshot.data.devices[i].identity.as_str())
-                    })
-                })
-                .flatten()
-                .and_then(|i| {
-                    let device = &snapshot.data.devices[i];
-                    let charging = self
-                        .live
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .find(|live| live.identity == device.identity)
-                        .and_then(|live| live.reading)
-                        .map_or(device.charging && device.online, |reading| reading.charging);
-                    super::current_forecast(snapshot, i, charging, now).map(|fit| (i, fit))
-                }),
+            fit_overlay: state.rate_hovered.and_then(|kind| {
+                let i = visible.iter().copied().find(|&i| {
+                    state.focused.as_deref() == Some(snapshot.data.devices[i].identity.as_str())
+                })?;
+                kind.fit(snapshot, i).map(|fit| (i, fit))
+            }),
             bridge_gaps: state.bridge_gaps,
         };
         let bounds = state.plot.clone();
@@ -435,12 +421,12 @@ fn battery_y(graph: Bounds<Pixels>, (low, high): (u8, u8), level: u8) -> Pixels 
 }
 
 impl Plot {
-    fn projection(&self, device: usize) -> Option<Projection> {
-        let index = self
-            .projections
-            .binary_search_by_key(&device, |(index, _)| *index)
-            .ok()?;
-        Some(self.projections[index].1)
+    fn projections(&self, device: usize) -> impl DoubleEndedIterator<Item = Projection> + '_ {
+        let start = self.projections.partition_point(|(i, _)| *i < device);
+        let end = self.projections.partition_point(|(i, _)| *i <= device);
+        self.projections[start..end]
+            .iter()
+            .map(|(_, projection)| *projection)
     }
 
     fn same_static_inputs(&self, other: &Self) -> bool {
@@ -489,8 +475,8 @@ impl Plot {
             for &(i, _) in &self.visible {
                 let points = self.samples(&self.snapshot.data.devices[i], false);
                 let forecast_levels = self
-                    .projection(i)
-                    .and_then(|projection| projection.levels_in(self.range))
+                    .projections(i)
+                    .filter_map(|projection| projection.levels_in(self.range))
                     .into_iter()
                     .flat_map(|(low, high)| [Some(low), Some(high)]);
                 for level in points
@@ -590,6 +576,24 @@ impl Plot {
         let focused = self.visible.iter().map(|&(i, _)| i).find(|&i| {
             self.focused.as_deref() == Some(self.snapshot.data.devices[i].identity.as_str())
         });
+        let recorded_end = self.snapshot.data.generated_at;
+        if !self.projections.is_empty() && recorded_end < self.range.end {
+            let boundary = x(recorded_end).max(graph.left());
+            span(window, graph, boundary, graph.right(), p.raised.opacity(0.7));
+            if recorded_end > self.range.start {
+                span(window, graph, boundary, boundary + px(1.), p.muted.opacity(0.42));
+            }
+            if graph.right() - boundary > px(95.) {
+                text_at(
+                    "Forecast".into(),
+                    point(graph.right() - px(8.), graph.top() + px(5.)),
+                    1.,
+                    p.muted,
+                    window,
+                    cx,
+                );
+            }
+        }
         if let Some(i) = focused {
             for session in self.snapshot.data.devices[i]
                 .sessions
@@ -752,16 +756,6 @@ impl Plot {
                 }
             }
             let focus = self.focused.as_deref();
-            let recorded_end = self.snapshot.data.generated_at;
-            if recorded_end < self.range.end {
-                span(
-                    window,
-                    graph,
-                    x(recorded_end),
-                    graph.right(),
-                    p.raised.opacity(0.7),
-                );
-            }
             if let Some(selection) = self.selection {
                 span(
                     window,
@@ -815,16 +809,36 @@ impl Plot {
                         }
                     }
                 }
-                if let Some(projection) = self.projection(i) {
+                for projection in self.projections(i).rev() {
                     let start = point(x(projection.start_at), y(projection.level));
                     let end = point(x(projection.end_at), y(projection.target));
-                    dashed_line(window, start, end, ink.opacity(0.72), 5., 9.);
-                    if projection.live && graph.contains(&start) {
-                        dot(window, start, 2.4, ink);
+                    let color = if projection.kind == ForecastKind::Charging {
+                        super::charging_color(p)
+                    } else {
+                        ink
+                    };
+                    let (dash, step) = projection.kind.dashes();
+                    dashed_line(window, start, end, color.opacity(0.9), dash, step);
+                    if graph.contains(&start) && projection.kind == ForecastKind::LiveDischarge {
+                        dot(window, start, 2.4, color);
                     }
                 }
             }
         });
+        for &(i, color) in &self.visible {
+            for projection in self.projections(i) {
+                let end = point(x(projection.end_at), y(projection.target));
+                if graph.contains(&end) {
+                    let ink = if projection.kind == ForecastKind::Charging {
+                        super::charging_color(p)
+                    } else {
+                        color
+                    };
+                    dot(window, end, 3.6, ink);
+                    dot(window, end, 1.8, p.canvas);
+                }
+            }
+        }
         for label in &geometry.labels {
             let elbow = point(graph.right() + px(4.), label.anchor.y);
             let line_end = point(graph.right() + px(10.), label.row);
@@ -1026,12 +1040,25 @@ impl Plot {
                 .take(count)
                 .map(|&(i, color)| {
                     let device = &self.snapshot.data.devices[i];
-                    let forecast = self
-                        .projection(i)
-                        .and_then(|projection| projection.level_at(at))
-                        .filter(|_| at > device.last_at);
-                    let (sample, value) = if let Some(level) = forecast {
-                        (None, format!("≈{level:.0}% · Forecast"))
+                    let mut forecasts = self.projections(i).filter_map(|projection| {
+                        if at <= device.last_at {
+                            return None;
+                        }
+                        let level = projection.level_at(at)?;
+                        let name = match projection.kind {
+                            ForecastKind::LiveDischarge => "Live",
+                            ForecastKind::RecentDischarge => "Recent",
+                            ForecastKind::Charging => "Charging",
+                            ForecastKind::SinceCharge => "Since charge",
+                            ForecastKind::LastCycle => "If unplugged",
+                        };
+                        Some(format!("{name} ≈{level:.0}%"))
+                    });
+                    let (sample, value) = if let Some(first) = forecasts.next() {
+                        (
+                            None,
+                            forecasts.fold(first, |value, next| format!("{value} · {next}")),
+                        )
                     } else if at > self.snapshot.data.generated_at {
                         (None, "No forecast".into())
                     } else {

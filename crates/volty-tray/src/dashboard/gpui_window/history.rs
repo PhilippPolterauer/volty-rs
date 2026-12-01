@@ -46,7 +46,7 @@ pub(super) struct State {
     zoom: Option<TimeRange>,
     inspector: Option<gpui::Entity<plot::Inspector>>,
     base_chart: Option<gpui::Entity<plot::BaseChart>>,
-    rate_hovered: bool,
+    rate_hovered: Option<ForecastKind>,
     hover_readings_collapsed: bool,
     preview_readings: bool,
     selecting: bool,
@@ -83,7 +83,6 @@ type Reading = (usize, usize);
 struct ChartViewport<'a> {
     full: TimeRange,
     range: TimeRange,
-    now: i64,
     projections: &'a [(usize, Projection)],
 }
 
@@ -93,13 +92,93 @@ struct Projection {
     level: u8,
     end_at: i64,
     target: u8,
-    live: bool,
+    kind: ForecastKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForecastKind {
+    LiveDischarge,
+    RecentDischarge,
+    Charging,
+    SinceCharge,
+    LastCycle,
+}
+
+impl ForecastKind {
+    const ALL: [Self; 5] = [
+        Self::LiveDischarge,
+        Self::RecentDischarge,
+        Self::Charging,
+        Self::SinceCharge,
+        Self::LastCycle,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::LiveDischarge => "Live discharge",
+            Self::RecentDischarge => "Recent discharge",
+            Self::Charging => "Current charge",
+            Self::SinceCharge => "Discharge since last charge",
+            Self::LastCycle => "Previous discharge cycle",
+        }
+    }
+
+    fn dashes(self) -> (f32, f32) {
+        match self {
+            Self::Charging => (4., 7.),
+            Self::SinceCharge | Self::LastCycle => (1.5, 5.),
+            _ => (7., 11.),
+        }
+    }
+
+    fn legend_color(self, p: Colors) -> Hsla {
+        if self == Self::Charging {
+            charging_color(p)
+        } else {
+            p.text
+        }
+    }
+
+    fn fit(self, snapshot: &Snapshot, device: usize) -> Option<Forecast> {
+        let chart = &snapshot.charts[device];
+        match self {
+            Self::LiveDischarge => None,
+            Self::RecentDischarge => chart.forecasts[1],
+            Self::Charging => chart.forecasts[2],
+            Self::SinceCharge => chart.forecasts[0],
+            Self::LastCycle => chart.last_discharge,
+        }
+    }
 }
 
 impl Projection {
     fn remaining(self, now: i64) -> Duration {
-        let start = if self.live { self.start_at } else { now };
+        let start = if self.kind == ForecastKind::LiveDischarge {
+            self.start_at
+        } else {
+            now
+        };
         Duration::from_secs(self.end_at.saturating_sub(start).max(0) as u64)
+    }
+
+    fn rate_label(self) -> String {
+        let rate =
+            f64::from(self.level.abs_diff(self.target)) / (self.end_at - self.start_at) as f64;
+        if self.target == 100 {
+            format!("{:.1}%/hour", rate * 3600.)
+        } else {
+            format!("{:.1}%/day", rate * SECONDS_PER_DAY as f64)
+        }
+    }
+
+    fn eta_label(self, now: i64) -> String {
+        let duration = format_battery_eta(self.remaining(now));
+        let date = platform::summary_date(self.end_at);
+        match self.kind {
+            ForecastKind::Charging => format!("Full in {duration} · {date}"),
+            ForecastKind::LastCycle => format!("If unplugged: {duration} · {date}"),
+            _ => format!("Empty in {duration} · {date}"),
+        }
     }
 
     fn level_at(self, at: i64) -> Option<f64> {
@@ -312,6 +391,55 @@ impl State {
 }
 
 impl Dashboard {
+    fn device_forecasts(
+        &self,
+        snapshot: &Snapshot,
+        index: Option<usize>,
+        reading: Option<LiveReading>,
+        charging: bool,
+        now: i64,
+    ) -> [Option<Projection>; 2] {
+        let live_at = self.live_at.unwrap_or(snapshot.data.generated_at);
+        let current_kind = if charging {
+            ForecastKind::Charging
+        } else {
+            ForecastKind::RecentDischarge
+        };
+        let current_fit = index
+            .and_then(|i| current_kind.fit(snapshot, i))
+            .filter(|&fit| forecast_available(fit, now));
+        let current = runtime_projection(reading, current_fit, current_kind, live_at, now);
+        let cycle = index.and_then(|i| {
+            if !charging {
+                let kind = ForecastKind::SinceCharge;
+                let fit = kind
+                    .fit(snapshot, i)
+                    .filter(|&fit| forecast_available(fit, now));
+                return history_projection(reading, fit?, kind, now);
+            }
+            let device = &snapshot.data.devices[i];
+            let kind = ForecastKind::LastCycle;
+            let fit = kind.fit(snapshot, i)?;
+            let level = reading
+                .and_then(|r| r.level.value())
+                .or(device.latest_percent)?;
+            let start_at = if device.latest_percent == Some(level) {
+                device.last_at
+            } else {
+                live_at.min(now)
+            };
+            let end_at = fit.eta_from(start_at, level);
+            (end_at > now && start_at <= now).then_some(Projection {
+                start_at,
+                end_at,
+                level,
+                target: 0,
+                kind,
+            })
+        });
+        [current, cycle]
+    }
+
     fn projections(&self, snapshot: &Snapshot, now: i64) -> Vec<(usize, Projection)> {
         if !self.history.forecast_enabled {
             return Vec::new();
@@ -322,7 +450,7 @@ impl Dashboard {
             .iter()
             .enumerate()
             .filter(|(_, device)| self.history.compared.contains(&device.identity))
-            .filter_map(|(i, device)| {
+            .flat_map(|(i, device)| {
                 let reading = self
                     .live
                     .as_deref()
@@ -332,14 +460,10 @@ impl Dashboard {
                     .and_then(|live| live.reading);
                 let charging =
                     reading.map_or(device.charging && device.online, |reading| reading.charging);
-                let fit = current_forecast(snapshot, i, charging, now);
-                runtime_projection(
-                    reading,
-                    fit,
-                    self.live_at.unwrap_or(snapshot.data.generated_at),
-                    now,
-                )
-                .map(|projection| (i, projection))
+                self.device_forecasts(snapshot, Some(i), reading, charging, now)
+                    .into_iter()
+                    .flatten()
+                    .map(move |projection| (i, projection))
             })
             .collect()
     }
@@ -392,7 +516,6 @@ impl Dashboard {
                     ChartViewport {
                         full,
                         range,
-                        now,
                         projections: &projections,
                     },
                     p,
@@ -600,27 +723,27 @@ impl Dashboard {
                                     );
                                     let now = crate::history::unix_now()
                                         .unwrap_or(snapshot.data.generated_at);
-                                    let fit = index
-                                        .and_then(|i| current_forecast(snapshot, i, charging, now));
-                                    let runtime = runtime_projection(
-                                        reading,
-                                        fit,
-                                        self.live_at.unwrap_or(snapshot.data.generated_at),
-                                        now,
-                                    )
-                                    .map(|projection| {
-                                        let eta = format_battery_eta(projection.remaining(now));
-                                        if charging {
-                                            format!("Full in {eta}")
-                                        } else {
-                                            format!("{eta} left")
-                                        }
-                                    })
-                                    .or_else(|| {
-                                        recorded
-                                            .filter(|device| !charging && flat_history(device))
-                                            .map(|_| "No drain detected".to_owned())
-                                    });
+                                    let [current, cycle] = self
+                                        .device_forecasts(snapshot, index, reading, charging, now);
+                                    let runtime = current
+                                        .filter(|projection| {
+                                            projection.kind != ForecastKind::RecentDischarge
+                                        })
+                                        .or(cycle.filter(|_| !charging))
+                                        .or(current)
+                                        .map(|projection| {
+                                            let eta = format_battery_eta(projection.remaining(now));
+                                            if charging {
+                                                format!("Full in {eta}")
+                                            } else {
+                                                format!("{eta} left")
+                                            }
+                                        })
+                                        .or_else(|| {
+                                            recorded
+                                                .filter(|device| !charging && flat_history(device))
+                                                .map(|_| "No drain detected".to_owned())
+                                        });
                                     let low = level.is_some_and(|level| {
                                         snapshot
                                             .thresholds
@@ -789,16 +912,7 @@ impl Dashboard {
             || device.is_some_and(|d| d.charging && d.online),
             |r| r.charging,
         );
-        let estimate = recorded.and_then(|i| current_forecast(snapshot, i, charging, now));
-        let projection = runtime_projection(
-            reading,
-            estimate,
-            self.live_at.unwrap_or(snapshot.data.generated_at),
-            now,
-        );
-        let endpoint = projection.map(|projection| projection.end_at);
-        let eta = projection.map(|projection| format_battery_eta(projection.remaining(now)));
-        let uses_live_eta = projection.is_some_and(|projection| projection.live);
+        let [current, cycle] = self.device_forecasts(snapshot, recorded, reading, charging, now);
         let at = device.map(|device| device.last_at);
         let last_reading = at.map_or_else(
             || "No recorded history".into(),
@@ -840,40 +954,36 @@ impl Dashboard {
                         ("Time online", recorded.map(|i| human_duration(snapshot.charts[i].online_seconds)),
                             device.map(|d| {
                                 let period = if snapshot.data.window_days == u32::MAX { "of recorded history".to_owned() } else { format!("of {}d", snapshot.data.window_days) };
-                                if compact {
-                                    format!("{period} · {} device readings", d.points.len())
-                                } else {
-                                    format!("{period} · {} readings ({})", d.points.len(), d.name)
-                                }
-                            })),
-                        (if charging { "Time to full" } else { "Time remaining" }, eta,
-                            endpoint.map(|end| format!("{} around {}", if charging { "Full" } else { "Empty" }, platform::summary_date(end)))),
-                        (if charging { "Charge rate" } else if uses_live_eta { "History discharge rate" } else { "Discharge rate" }, estimate.map(|fit| fit.rate_label()),
-                            estimate.map(|fit| format!("Since {}", platform::summary_date(fit.start_at)))
-                                .or_else(|| device.filter(|device| !charging && flat_history(device)).map(|_| "No drain detected".to_owned()))),
-                    ].into_iter().enumerate().map(|(i, (label, value, detail))| {
+                                format!("{period} · {} readings", d.points.len())
+                            }), None),
+                        (current.map_or(if charging { "Current charge" } else { "Live discharge" }, |p| p.kind.label()),
+                            current.map(|p| p.rate_label()), current.map(|p| p.eta_label(now)), current.map(|p| p.kind)),
+                        (if charging { "Previous discharge cycle" } else { "Discharge since last charge" },
+                            cycle.map(|p| p.rate_label()), cycle.map(|p| p.eta_label(now))
+                                .or_else(|| device.filter(|device| !charging && flat_history(device)).map(|_| "No drain detected".to_owned())),
+                            cycle.map(|p| p.kind)),
+                    ].into_iter().enumerate().map(|(i, (label, value, detail, kind))| {
+                        let fit = kind.and_then(|kind| recorded.and_then(|i| kind.fit(snapshot, i)));
                         div()
                             .id(("history-stat", i))
-                            .when(i == 2 && estimate.is_some(), |card| card.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                this.history.rate_hovered = *hovered;
+                            .when(fit.is_some(), |card| card.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                this.history.rate_hovered = if *hovered { kind } else { None };
                                 cx.notify();
                             })))
                             .flex_1()
                             .min_w_0()
                             .when(i != 0, |metric| metric.pl_3().border_l_1().border_color(p.border))
-                            .child(caption(label, p))
+                            .child(caption(label, p).text_color(kind.map_or(p.text, |kind| kind.legend_color(p))))
                             .child(heading(value.unwrap_or_else(|| "—".into()), if compact { 17. } else { 21. })
                                 .id(("history-metric", i))
                                 .font_family("Consolas")
                                 .line_height(px(if compact { 22. } else { 28. }))
-                                .when(i == 2, |value| value.tooltip(move |window, cx| {
-                                    Tooltip::new(if uses_live_eta {
-                                        "Rate from recorded history. The forecast follows the live ETA."
-                                    } else {
-                                        "Change in battery percentage points per unit of time."
-                                    }).build(window, cx)
+                                .when(i != 0, |value| value.tooltip(move |window, cx| {
+                                    let explanation = fit.map_or_else(|| "Battery percentage-point change per unit of time.".to_owned(),
+                                        |fit| format!("{} · Rate measured from {} to {}.", fit.rate_label(), platform::summary_date(fit.start_at), platform::summary_date(fit.latest.t)));
+                                    Tooltip::new(explanation).build(window, cx)
                                 })))
-                            .child(caption(detail.unwrap_or_else(|| " ".into()), p).truncate())
+                            .child(caption(detail.unwrap_or_else(|| " ".into()), p))
                     })),
             )
     }
@@ -895,7 +1005,6 @@ impl Dashboard {
             .collect();
         visible.sort_by_key(|&i| self.history.color_slot(&snapshot.data.devices[i].identity));
         let interval = self.history.selection;
-        let show_forecast_legend = !viewport.projections.is_empty();
         let chart = cx.weak_entity();
         let state = &self.history;
         type DisplayOption = (&'static str, bool, fn(&mut State));
@@ -1008,8 +1117,33 @@ impl Dashboard {
         panel(p)
             .relative()
             .child(toolbar)
-            .when(show_forecast_legend, |panel| {
-                panel.child(caption("Dashed · Forecast", p))
+            .when(!viewport.projections.is_empty(), |panel| {
+                panel.child(
+                    div().flex().flex_wrap().gap_x_4().gap_y_1().children(
+                        ForecastKind::ALL
+                            .into_iter()
+                            .filter(|kind| {
+                                viewport
+                                    .projections
+                                    .iter()
+                                    .any(|(_, projection)| projection.kind == *kind)
+                            })
+                            .map(|kind| {
+                                let (dash, step) = kind.dashes();
+                                let color = kind.legend_color(p);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().flex().gap(px(step - dash)).children(
+                                        (0..if dash < 2. { 5 } else { 3 }).map(|_| {
+                                            div().w(px(dash)).h(px(1.5)).rounded_full().bg(color)
+                                        }),
+                                    ))
+                                    .child(caption(kind.label(), p).text_color(color))
+                            }),
+                    ),
+                )
             })
             .child(plot)
             .when_some(interval, |view, interval| {
@@ -1589,22 +1723,10 @@ fn human_duration(seconds: i64) -> String {
     }
 }
 
-fn current_forecast(
-    snapshot: &Snapshot,
-    device: usize,
-    charging: bool,
-    now: i64,
-) -> Option<Forecast> {
-    snapshot.charts[device]
-        .forecasts
-        .into_iter()
-        .flatten()
-        .find(|fit| fit.latest.c == charging && forecast_available(*fit, now))
-}
-
 fn runtime_projection(
     reading: Option<LiveReading>,
     fit: Option<Forecast>,
+    kind: ForecastKind,
     live_at: i64,
     now: i64,
 ) -> Option<Projection> {
@@ -1622,11 +1744,19 @@ fn runtime_projection(
                 end_at,
                 level,
                 target: 0,
-                live: true,
+                kind: ForecastKind::LiveDischarge,
             });
         }
     }
-    let fit = fit?;
+    history_projection(reading, fit?, kind, now)
+}
+
+fn history_projection(
+    reading: Option<LiveReading>,
+    fit: Forecast,
+    kind: ForecastKind,
+    now: i64,
+) -> Option<Projection> {
     let level = fit.latest.p?;
     if reading.is_some_and(|reading| {
         reading.charging != fit.latest.c
@@ -1640,7 +1770,7 @@ fn runtime_projection(
         level,
         end_at,
         target: fit.endpoint(),
-        live: false,
+        kind,
     })
 }
 
@@ -1679,7 +1809,9 @@ mod tests {
             charging: false,
             remaining_seconds: Some(5_401),
         };
-        let projection = runtime_projection(Some(reading), None, 100, 120).unwrap();
+        let projection =
+            runtime_projection(Some(reading), None, ForecastKind::RecentDischarge, 100, 120)
+                .unwrap();
         assert_eq!(format_battery_eta(projection.remaining(120)), "1h 31m");
         assert_eq!(
             (
@@ -1691,10 +1823,18 @@ mod tests {
             (100, 5_501, 52, 0)
         );
         assert_eq!(
-            runtime_projection(Some(reading), None, 100, 240).map(|p| p.end_at),
+            runtime_projection(Some(reading), None, ForecastKind::RecentDischarge, 100, 240)
+                .map(|p| p.end_at),
             Some(5_501)
         );
-        assert!(runtime_projection(Some(reading), None, 100, 5_501).is_none());
+        assert!(runtime_projection(
+            Some(reading),
+            None,
+            ForecastKind::RecentDischarge,
+            100,
+            5_501
+        )
+        .is_none());
     }
 
     #[test]
@@ -1704,7 +1844,9 @@ mod tests {
             charging: false,
             remaining_seconds: Some(3600),
         };
-        assert!(runtime_projection(Some(full), None, 0, 0).is_none());
+        assert!(
+            runtime_projection(Some(full), None, ForecastKind::RecentDischarge, 0, 0).is_none()
+        );
     }
 
     #[test]
@@ -1714,7 +1856,7 @@ mod tests {
             end_at: 200,
             level: 50,
             target: 0,
-            live: false,
+            kind: ForecastKind::SinceCharge,
         };
         assert_eq!(
             projection.levels_in(TimeRange {

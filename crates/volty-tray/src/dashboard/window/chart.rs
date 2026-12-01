@@ -5,6 +5,7 @@ use super::super::model::{
 pub(in crate::dashboard) struct Chart {
     pub(in crate::dashboard) charging: Vec<(i64, i64)>,
     pub(in crate::dashboard) forecasts: [Option<Forecast>; 3],
+    pub(in crate::dashboard) last_discharge: Option<Forecast>,
     pub(in crate::dashboard) online_seconds: i64,
 }
 
@@ -45,13 +46,28 @@ impl Forecast {
     }
 
     pub(in crate::dashboard) fn eta(self) -> Option<i64> {
-        let drop = f64::from(self.latest.p?) - f64::from(self.endpoint());
-        Some(
-            self.latest
-                .t
-                .saturating_add((drop * SECONDS_PER_DAY as f64 / self.rate).round() as i64),
-        )
+        Some(self.eta_from(self.latest.t, self.latest.p?))
     }
+
+    pub(in crate::dashboard) fn eta_from(self, at: i64, level: u8) -> i64 {
+        let drop = f64::from(level) - f64::from(self.endpoint());
+        at.saturating_add((drop * SECONDS_PER_DAY as f64 / self.rate).round() as i64)
+    }
+}
+
+fn discharge_since_charge(points: &[DashboardPoint]) -> Option<Forecast> {
+    let latest = *points.last()?;
+    let last_charge = points.iter().rposition(|point| point.c)?;
+    let cycle = &points[last_charge + 1..];
+    if cycle.windows(2).any(|pair| {
+        pair[0]
+            .p
+            .zip(pair[1].p)
+            .is_none_or(|(left, right)| right > left)
+    }) {
+        return None;
+    }
+    Forecast::new(*cycle.first()?, latest)
 }
 
 fn forecast_expiry(fit: Forecast) -> Option<i64> {
@@ -93,6 +109,7 @@ impl Chart {
                 intervals
             });
         let mut forecasts = [None; 3];
+        let mut last_discharge = None;
         if let Some((index, &latest)) = device
             .points
             .iter()
@@ -114,11 +131,7 @@ impl Chart {
                     .zip(pair[1].p)
                     .is_none_or(|(left, right)| right > left)
             });
-            if since_charge.is_some() && discontinuity.is_none() {
-                forecasts[0] = discharge
-                    .first()
-                    .and_then(|&start| Forecast::new(start, latest));
-            }
+            forecasts[0] = discharge_since_charge(eligible);
             let discharge = discontinuity.map_or(discharge, |index| &discharge[index + 1..]);
             let cutoff = latest.t.saturating_sub(SECONDS_PER_DAY);
             let recent = discharge.partition_point(|p| p.t < cutoff);
@@ -127,6 +140,11 @@ impl Chart {
             }
             if charging_now {
                 forecasts = [None; 3];
+                let before_charge = eligible
+                    .iter()
+                    .rposition(|point| !point.c)
+                    .map_or(0, |index| index + 1);
+                last_discharge = discharge_since_charge(&eligible[..before_charge]);
                 if latest.c {
                     let start = eligible
                         .windows(2)
@@ -143,6 +161,7 @@ impl Chart {
         Self {
             charging,
             forecasts,
+            last_discharge,
             online_seconds: device
                 .sessions
                 .iter()
@@ -259,10 +278,12 @@ mod tests {
         assert_eq!(recent.start_at, 26 * hour);
         assert_eq!(recent.rate, 8.0);
         assert_eq!(recent.eta(), Some(266 * hour));
-        assert!(Chart::new(&build(true).devices[0])
-            .forecasts
-            .iter()
-            .all(Option::is_none));
+        let charging = Chart::new(&build(true).devices[0]);
+        assert!(charging.forecasts.iter().all(Option::is_none));
+        let last_discharge = charging.last_discharge.unwrap();
+        assert_eq!(last_discharge.start_at, 2 * hour);
+        assert_eq!(last_discharge.rate, 16.0);
+        assert_eq!(last_discharge.eta_from(50 * hour, 72), 158 * hour);
     }
 
     #[test]

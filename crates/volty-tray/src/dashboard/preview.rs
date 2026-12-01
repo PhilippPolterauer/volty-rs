@@ -303,7 +303,7 @@ fn seed(directory: &Path, theme: AppTheme, empty: bool) -> Result<Vec<LiveDevice
             reading: Some(LiveReading {
                 level: LiveLevel::Exact(52),
                 charging: false,
-                remaining_seconds: None,
+                remaining_seconds: Some(6 * 86_400 + 8 * 3_600),
             }),
         },
         LiveDevice {
