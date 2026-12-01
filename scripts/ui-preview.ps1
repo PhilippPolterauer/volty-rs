@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('History', 'Manage', 'Cleanup', 'Settings', 'InvalidSettings', 'About', 'Typography')]
+    [ValidateSet('History', 'Manage', 'Cleanup', 'Settings', 'InvalidSettings', 'About', 'Typography', 'Controls')]
     [string] $View = 'History',
     [ValidateSet('Dark', 'Light', 'System')]
     [string] $Theme = 'Dark',
@@ -157,7 +157,7 @@ public static class VoltyUiPreviewCapture
 '@
 }
 
-$caption = if ($View -in @('Settings', 'InvalidSettings')) { ' Settings' } elseif ($View -in @('About', 'Typography')) { " $View" } else { ' Dashboard' }
+$caption = if ($View -in @('Settings', 'InvalidSettings')) { ' Settings' } elseif ($View -in @('About', 'Typography', 'Controls')) { " $View" } else { ' Dashboard' }
 $titlePrefix = 'Volty UI Preview'
 $ready = $false
 while (-not $ready -and $launch.Elapsed.TotalSeconds -lt 12) {

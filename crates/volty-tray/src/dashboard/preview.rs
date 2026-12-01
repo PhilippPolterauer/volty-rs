@@ -21,7 +21,7 @@ use super::{
 };
 
 const USAGE: &str =
-    "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about|typography]
+    "Usage: volty ui-preview [history|manage|cleanup|settings|invalid-settings|about|typography|controls]
                        [--theme dark|light|system] [--size WIDTHxHEIGHT] [--empty]
                        [--history-state readings-expanded|readings-collapsed|chart-expanded]
                        [--settings-section appearance|battery-colors|startup]";
@@ -35,6 +35,7 @@ enum View {
     InvalidSettings,
     About,
     Typography,
+    Controls,
 }
 
 struct Options {
@@ -58,6 +59,7 @@ impl Options {
                 "invalid-settings" => View::InvalidSettings,
                 "about" => View::About,
                 "typography" => View::Typography,
+                "controls" => View::Controls,
                 value => return Err(invalid(format!("Unknown preview view {value:?}"))),
             }
         } else if cfg!(feature = "dashboard") {
@@ -143,7 +145,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let live = seed(
         &profile.0,
         options.theme,
-        options.empty || options.view == View::Typography,
+        options.empty || matches!(options.view, View::Typography | View::Controls),
     )?;
     let backend = DashboardBackend::preview(profile.0.clone());
     gpui_window::open(
@@ -157,6 +159,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             cleanup: options.view == View::Cleanup,
             invalid_settings: options.view == View::InvalidSettings,
             typography: options.view == View::Typography,
+            controls: options.view == View::Controls,
             history_state: options.history_state,
             settings_section: options.settings_section,
         }),
@@ -169,7 +172,7 @@ impl View {
             Self::History => window::Page::History,
             Self::Manage | Self::Cleanup => window::Page::Manage,
             Self::Settings | Self::InvalidSettings => window::Page::Settings,
-            Self::About | Self::Typography => window::Page::About,
+            Self::About | Self::Typography | Self::Controls => window::Page::About,
         }
     }
 }

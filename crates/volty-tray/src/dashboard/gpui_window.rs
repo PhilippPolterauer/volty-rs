@@ -1,3 +1,4 @@
+mod control_preview;
 mod history;
 mod manage;
 mod settings;
@@ -35,6 +36,7 @@ pub(super) struct Preview {
     pub(super) cleanup: bool,
     pub(super) invalid_settings: bool,
     pub(super) typography: bool,
+    pub(super) controls: bool,
     pub(super) history_state: Option<HistoryPreview>,
     pub(super) settings_section: Option<SettingsPreview>,
 }
@@ -85,6 +87,7 @@ pub(super) fn open(
     )?;
     let fixture_cleanup = preview.as_ref().is_some_and(|p| p.cleanup);
     let typography = preview.as_ref().is_some_and(|p| p.typography);
+    let controls = preview.as_ref().is_some_and(|p| p.controls);
     let fixture = preview.is_some();
     let history_preview = preview.as_ref().and_then(|p| p.history_state);
     let live = preview.map(|p| p.live);
@@ -97,7 +100,13 @@ pub(super) fn open(
         pixel.0.swap(0, 2);
     }
     let brand = Arc::new(RenderImage::new(vec![image::Frame::new(brand)]));
-    let [width, height] = dimensions.unwrap_or(if typography { [900, 835] } else { [1240, 960] });
+    let [width, height] = dimensions.unwrap_or(if controls {
+        [1000, 760]
+    } else if typography {
+        [900, 835]
+    } else {
+        [1240, 960]
+    });
     let open_result = Rc::new(RefCell::new(None));
     let result = Rc::clone(&open_result);
     Application::new().run(move |cx| {
@@ -148,6 +157,7 @@ pub(super) fn open(
                         page,
                         fixture,
                         typography,
+                        controls: controls.then(control_preview::State::default),
                         fixture_cleanup,
                         brand,
                         show_font_license: false,
@@ -243,6 +253,7 @@ struct Dashboard {
     page: Page,
     fixture: bool,
     typography: bool,
+    controls: Option<control_preview::State>,
     fixture_cleanup: bool,
     title_ready: bool,
     live: Option<Vec<LiveDevice>>,
@@ -256,8 +267,12 @@ struct Dashboard {
 }
 
 impl Dashboard {
+    fn standalone_preview(&self) -> bool {
+        self.typography || self.controls.is_some()
+    }
+
     fn refresh(&mut self) {
-        if self.typography {
+        if self.standalone_preview() {
             return;
         }
         if self.loading {
@@ -435,12 +450,14 @@ impl Render for Dashboard {
         let palette = Colors::new(self.dark(window));
         if self.fixture
             && !self.title_ready
-            && (self.typography || self.snapshot.is_some() || self.status.is_some())
+            && (self.standalone_preview() || self.snapshot.is_some() || self.status.is_some())
             && (self.page != Page::Settings || self.settings.ready())
             && !self.busy
         {
             self.title_ready = true;
-            let page = if self.typography {
+            let page = if self.controls.is_some() {
+                "Controls"
+            } else if self.typography {
                 "Typography"
             } else {
                 match self.page {
@@ -481,7 +498,7 @@ impl Render for Dashboard {
                     .child(img(self.brand.clone()).size(px(18.)))
                     .child("Volty"),
             )
-            .when(!self.typography, |header| {
+            .when(!self.standalone_preview(), |header| {
                 header.children(
                     [
                         (Page::History, "Battery history"),
@@ -551,7 +568,7 @@ impl Render for Dashboard {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .when(!self.typography, |header| {
+            .when(!self.standalone_preview(), |header| {
                 header.child(
                     button("header-more", "⋯", palette, false, true)
                         .tooltip("More options")
@@ -594,6 +611,11 @@ impl Render for Dashboard {
             );
         if self.typography {
             return root.child(header).child(typography(palette));
+        }
+        if let Some(controls) = &self.controls {
+            return root
+                .child(header)
+                .child(controls.render(palette, window, cx));
         }
         let content = match self.page {
             Page::History => self.history_page(palette, window, cx),
