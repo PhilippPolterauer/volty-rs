@@ -101,9 +101,9 @@ impl Dashboard {
             (height - 160.).max(360.)
         } else if viewport_size.width < px(800.) {
             // Leave room above the plot for the stacked device cards and summary.
-            (height * 0.6 - 190.).clamp(113., (height * 0.44).max(113.))
+            (height * 0.56 - 185.).clamp(113., (height * 0.37).max(113.))
         } else {
-            (height * 0.44).max(175.)
+            (height * 0.37).clamp(175., 380.)
         };
         let activity = if visible.is_empty() {
             0.

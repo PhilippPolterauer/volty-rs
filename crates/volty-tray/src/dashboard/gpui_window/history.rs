@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -22,8 +23,9 @@ use gpui_component::{
 };
 
 use super::{button, caption, heading, panel, Colors, Dashboard, HistoryPreview, Snapshot};
+use crate::app::format_battery_eta;
 use crate::dashboard::{
-    live::{LiveDevice, LiveLevel},
+    live::{LiveDevice, LiveLevel, LiveReading},
     model::{DashboardData, DashboardDevice, DashboardPoint, SECONDS_PER_DAY},
     window::{
         chart::{forecast_available, voltage, Forecast, TimeRange, FORECAST_NAMES},
@@ -35,6 +37,7 @@ use crate::dashboard::{
 #[derive(Default)]
 pub(super) struct State {
     focused: Option<String>,
+    focus_changed: Option<(Option<String>, Instant)>,
     compared: BTreeSet<String>,
     colors: BTreeMap<String, usize>,
     initialized: bool,
@@ -63,7 +66,9 @@ pub(super) struct State {
     expanded: bool,
     collapsed: bool,
     filter: usize,
+    scope_changed: Option<Instant>,
     charging_only: bool,
+    charging_changed: Option<Instant>,
     sort: usize,
     ascending: bool,
     scroll: UniformListScrollHandle,
@@ -117,6 +122,7 @@ impl State {
                 || data.inventory.iter().any(|d| &d.identity == id)
                 || live.is_some_and(|live| live.iter().any(|d| &d.identity == id))
         }) {
+            self.focus_changed = None;
             self.focused = data
                 .inventory
                 .iter()
@@ -301,6 +307,17 @@ impl Dashboard {
                 ));
         };
         let compact = window.viewport_size().width < px(800.);
+        if [
+            self.history.focus_changed.as_ref().map(|(_, start)| *start),
+            self.history.scope_changed,
+            self.history.charging_changed,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|start| start.elapsed() < SELECTION_FADE)
+        {
+            window.request_animation_frame();
+        }
         let now = crate::history::unix_now().unwrap_or(snapshot.data.generated_at);
         let (full, range) = self.history.range(&snapshot, now);
         let sidebar = self.device_sidebar(&snapshot, compact, p, window, cx);
@@ -485,6 +502,18 @@ impl Dashboard {
                                     };
                                     let accent = series_color(self.history.color_slot(id), p.dark);
                                     let active = self.history.focused.as_deref() == Some(id);
+                                    let transition = self
+                                        .history
+                                        .focus_changed
+                                        .as_ref()
+                                        .filter(|(previous, _)| {
+                                            active || previous.as_deref() == Some(id)
+                                        })
+                                        .map(|(_, start)| *start);
+                                    let tint = selection_amount(active, transition);
+                                    let fill = p.surface.blend(
+                                        accent.opacity(tint * if p.dark { 0.18 } else { 0.12 }),
+                                    );
                                     let checked =
                                         index.is_some() && self.history.compared.contains(id);
                                     let focus = id.to_owned();
@@ -502,22 +531,26 @@ impl Dashboard {
                                     );
                                     let now = crate::history::unix_now()
                                         .unwrap_or(snapshot.data.generated_at);
-                                    let runtime = index
+                                    let history_end = index
                                         .and_then(|i| current_forecast(snapshot, i, charging, now))
-                                        .and_then(|fit| fit.eta())
-                                        .map(|end| {
-                                            let eta = human_duration(end - now);
-                                            if charging {
-                                                format!("Full in {eta}")
-                                            } else {
-                                                format!("{eta} left")
-                                            }
-                                        })
-                                        .or_else(|| {
-                                            recorded
-                                                .filter(|device| !charging && flat_history(device))
-                                                .map(|_| "No drain detected".to_owned())
-                                        });
+                                        .and_then(|fit| fit.eta());
+                                    let runtime =
+                                        runtime_estimate(reading, history_end, charging, now)
+                                            .map(|duration| {
+                                                let eta = format_battery_eta(duration);
+                                                if charging {
+                                                    format!("Full in {eta}")
+                                                } else {
+                                                    format!("{eta} left")
+                                                }
+                                            })
+                                            .or_else(|| {
+                                                recorded
+                                                    .filter(|device| {
+                                                        !charging && flat_history(device)
+                                                    })
+                                                    .map(|_| "No drain detected".to_owned())
+                                            });
                                     let low = level.is_some_and(|level| {
                                         snapshot
                                             .thresholds
@@ -526,17 +559,13 @@ impl Dashboard {
                                     });
                                     panel(p)
                                         .p_2()
-                                        .pl(px(6.))
-                                        .border_l(px(3.))
+                                        .rounded(px(11.))
                                         .gap_1()
                                         .when(compact, |card| card.w(px(198.)).py_1())
                                         .relative()
-                                        .bg(if active { p.raised } else { p.surface })
-                                        .border_color(if active {
-                                            accent.opacity(0.65)
-                                        } else {
-                                            p.surface
-                                        })
+                                        .bg(fill)
+                                        .border_color(accent.opacity(0.24 * tint))
+                                        .when(active, |card| card.shadow_sm())
                                         .id(gpui::SharedString::from(format!("device-card-{id}")))
                                         .tooltip({
                                             let label = format!("Focus {name}");
@@ -547,10 +576,19 @@ impl Dashboard {
                                         .tab_index(0)
                                         .focus(move |card| card.border_color(p.accent))
                                         .cursor_pointer()
-                                        .hover(move |card| card.bg(p.raised))
+                                        .hover(move |card| {
+                                            card.bg(fill.blend(p.text.opacity(0.045)))
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.history.focused = Some(focus.clone());
-                                            cx.notify();
+                                            if this.history.focused.as_deref()
+                                                != Some(focus.as_str())
+                                            {
+                                                let previous =
+                                                    this.history.focused.replace(focus.clone());
+                                                this.history.focus_changed = selection_start()
+                                                    .map(|start| (previous, start));
+                                                cx.notify();
+                                            }
                                         }))
                                         .child(
                                             div()
@@ -682,13 +720,10 @@ impl Dashboard {
             |r| r.charging,
         );
         let estimate = recorded.and_then(|i| current_forecast(snapshot, i, charging, now));
-        let endpoint = estimate.and_then(|fit| fit.eta()).or_else(|| {
-            (!charging)
-                .then(|| reading.and_then(|r| r.remaining_seconds))
-                .flatten()
-                .map(|seconds| now.saturating_add(seconds as i64))
-        });
-        let eta = endpoint.map(|end| human_duration(end - now));
+        let duration = runtime_estimate(reading, estimate.and_then(|fit| fit.eta()), charging, now);
+        let endpoint =
+            duration.and_then(|duration| now.checked_add(i64::try_from(duration.as_secs()).ok()?));
+        let eta = duration.map(format_battery_eta);
         let at = device.map(|device| device.last_at);
         let last_reading = at.map_or_else(
             || "No recorded history".into(),
@@ -1069,14 +1104,21 @@ impl Dashboard {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(i, label)| {
+                                    let selected = self.history.filter == i;
                                     history_segment(
                                         format!("reading-filter-{i}"),
                                         label,
                                         p,
-                                        self.history.filter == i,
+                                        selected,
                                     )
+                                    .bg(controls.canvas.blend(controls.raised.opacity(
+                                        selection_amount(selected, self.history.scope_changed),
+                                    )))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
+                                            if this.history.filter != i {
+                                                this.history.scope_changed = selection_start();
+                                            }
                                             this.history.filter = i;
                                             this.history.selected = None;
                                             cx.notify();
@@ -1086,13 +1128,18 @@ impl Dashboard {
                         ),
                     )
                     .child(
-                        charging_filter(p, self.history.charging_only)
-                            .ml_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.history.charging_only = !this.history.charging_only;
-                                this.history.selected = None;
-                                cx.notify();
-                            })),
+                        charging_filter(
+                            p,
+                            self.history.charging_only,
+                            self.history.charging_changed,
+                        )
+                        .ml_1()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.history.charging_only = !this.history.charging_only;
+                            this.history.charging_changed = selection_start();
+                            this.history.selected = None;
+                            cx.notify();
+                        })),
                     )
                     .child(
                         div()
@@ -1297,6 +1344,38 @@ fn history_control_colors(p: Colors) -> Colors {
     }
 }
 
+const SELECTION_FADE: Duration = Duration::from_millis(140);
+
+fn selection_start() -> Option<Instant> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+    };
+
+    let mut enabled = 0i32;
+    // SAFETY: this query writes one Win32 BOOL into the supplied storage.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            std::ptr::from_mut(&mut enabled).cast(),
+            0,
+        )
+    };
+    (ok != 0 && enabled != 0).then(Instant::now)
+}
+
+fn selection_amount(selected: bool, start: Option<Instant>) -> f32 {
+    let time = start.map_or(1., |start| {
+        (start.elapsed().as_secs_f32() / SELECTION_FADE.as_secs_f32()).min(1.)
+    });
+    let remaining = (1. - time).powi(3);
+    if selected {
+        1. - remaining
+    } else {
+        remaining
+    }
+}
+
 fn history_track(p: Colors) -> Div {
     super::segmented(history_control_colors(p))
         .h(px(28.))
@@ -1320,7 +1399,7 @@ fn history_segment(id: String, label: &'static str, p: Colors, selected: bool) -
         .text_color(if selected { p.text } else { p.muted })
 }
 
-fn charging_filter(p: Colors, active: bool) -> Button {
+fn charging_filter(p: Colors, active: bool, transition: Option<Instant>) -> Button {
     let controls = history_control_colors(p);
     let amber: Hsla = rgb(0xeab308).into();
     let text = if !active {
@@ -1336,11 +1415,11 @@ fn charging_filter(p: Colors, active: bool) -> Button {
         .px(px(10.))
         .rounded(px(6.))
         .border_1()
-        .bg(if active {
-            amber.opacity(0.12)
-        } else {
-            controls.canvas
-        })
+        .bg(controls.canvas.blend(
+            p.surface
+                .blend(amber.opacity(0.12))
+                .opacity(selection_amount(active, transition)),
+        ))
         .border_color(if active {
             amber.opacity(0.35)
         } else {
@@ -1463,6 +1542,62 @@ fn current_forecast(
         .into_iter()
         .flatten()
         .find(|fit| fit.latest.c == charging && forecast_available(*fit, now))
+}
+
+fn runtime_estimate(
+    reading: Option<LiveReading>,
+    history_end: Option<i64>,
+    charging: bool,
+    now: i64,
+) -> Option<Duration> {
+    if reading.is_some_and(|reading| reading.level.value() == Some(100)) {
+        return None;
+    }
+    if !charging {
+        if let Some(seconds) = reading.and_then(|reading| reading.remaining_seconds) {
+            return Some(Duration::from_secs(seconds));
+        }
+    }
+    let remaining = history_end?.checked_sub(now)?;
+    Some(Duration::from_secs(u64::try_from(remaining).ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discharge_eta_prefers_the_tray_estimate_over_history() {
+        let reading = LiveReading {
+            level: LiveLevel::Exact(52),
+            charging: false,
+            remaining_seconds: Some(5_401),
+        };
+        let eta = runtime_estimate(Some(reading), Some(28_800), false, 0).unwrap();
+        assert_eq!(format_battery_eta(eta), "1h 31m");
+        assert_eq!(
+            runtime_estimate(None, Some(28_800), false, 0),
+            Some(Duration::from_secs(28_800))
+        );
+    }
+
+    #[test]
+    fn time_to_full_uses_charging_history_and_full_devices_omit_eta() {
+        let charging = LiveReading {
+            level: LiveLevel::Exact(68),
+            charging: true,
+            remaining_seconds: None,
+        };
+        assert_eq!(
+            runtime_estimate(Some(charging), Some(1_200), true, 0),
+            Some(Duration::from_secs(1_200))
+        );
+        let full = LiveReading {
+            level: LiveLevel::Exact(100),
+            ..charging
+        };
+        assert_eq!(runtime_estimate(Some(full), Some(1_200), true, 0), None);
+    }
 }
 
 fn flat_history(device: &DashboardDevice) -> bool {

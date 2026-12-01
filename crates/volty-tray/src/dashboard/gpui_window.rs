@@ -173,8 +173,8 @@ pub(super) fn open(
                         title_ready: false,
                     };
                     dashboard.refresh();
-                    if page == Page::Settings {
-                        dashboard.settings.load();
+                    if matches!(page, Page::Settings | Page::About) && !dashboard.standalone_preview() {
+                        dashboard.set_page(page);
                     }
                     dashboard.sync_theme(window, cx);
                     cx.observe_window_appearance(window, |this, window, cx| {
@@ -386,7 +386,7 @@ impl Dashboard {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == page || !self.intercept_settings(page, window, cx) {
+        if self.page == page || (page != Page::About && !self.intercept_settings(page, window, cx)) {
             return;
         }
         self.set_page(page);
@@ -395,8 +395,13 @@ impl Dashboard {
     }
 
     fn set_page(&mut self, page: Page) {
-        self.page = page;
-        match page {
+        self.page = if page == Page::About {
+            self.settings.open_about();
+            Page::Settings
+        } else {
+            page
+        };
+        match self.page {
             Page::Manage => self.refresh(),
             Page::Settings => self.settings.load(),
             _ => {}
@@ -461,8 +466,8 @@ impl Render for Dashboard {
                 "Typography"
             } else {
                 match self.page {
+                    Page::Settings if self.settings.is_about() => "About",
                     Page::Settings => "Settings",
-                    Page::About => "About",
                     _ => "Dashboard",
                 }
             };
@@ -477,7 +482,6 @@ impl Render for Dashboard {
             .text_color(palette.text)
             .font_family(UI_FONT_FAMILY)
             .text_size(px(13.));
-        let more = cx.weak_entity();
         let header = div()
             .flex()
             .flex_none()
@@ -574,15 +578,7 @@ impl Render for Dashboard {
                         .tooltip("More options")
                         .mr_3()
                         .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |menu, _, _| {
-                            let dashboard = more.clone();
-                            menu.item(PopupMenuItem::new("About Volty").on_click(
-                                move |_, window, cx| {
-                                    let _ = dashboard.update(cx, |this, cx| {
-                                        this.navigate(Page::About, window, cx)
-                                    });
-                                },
-                            ))
-                            .item(PopupMenuItem::new("Help").on_click(|_, _, cx| {
+                            menu.item(PopupMenuItem::new("Help").on_click(|_, _, cx| {
                                 cx.open_url("https://github.com/PhilippPolterauer/volty-rs#readme");
                             }))
                             .item(
@@ -620,8 +616,7 @@ impl Render for Dashboard {
         let content = match self.page {
             Page::History => self.history_page(palette, window, cx),
             Page::Manage => self.manage_page(palette, window, cx),
-            Page::Settings => self.settings_page(palette, window, cx),
-            Page::About => about(palette, self.brand.clone(), self.show_font_license, cx),
+            Page::Settings | Page::About => self.settings_page(palette, window, cx),
         };
         root.child(header)
             .when_some(
@@ -853,8 +848,7 @@ fn caption(label: impl Into<gpui::SharedString>, p: Colors) -> Div {
 }
 
 fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Dashboard>) -> Div {
-    div().size_full().flex().justify_center().p_6().child(
-        div().max_w(px(660.)).w_full().min_h_0().flex().flex_col().gap_3()
+        div().flex().flex_col().gap_3()
             .child(panel(p).p_4()
                 .child(div().flex().items_center().gap_3()
                     .child(img(brand).size(px(40.)))
@@ -869,9 +863,7 @@ fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Das
                         this.show_font_license = !this.show_font_license;
                         cx.notify();
                     })))
-                .when(license, |panel| panel.child(div().id("font-license").min_h_0().overflow_y_scroll()
-                    .child(caption(include_str!("../../assets/fonts/Inter-OFL.txt"), p))))),
-    )
+                .when(license, |panel| panel.child(caption(include_str!("../../assets/fonts/Inter-OFL.txt"), p))))
 }
 
 fn typography(p: Colors) -> Div {

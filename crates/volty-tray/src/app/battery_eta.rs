@@ -226,7 +226,7 @@ pub(super) fn battery_eta_label(reading: &DeviceReading) -> Option<String> {
     }
     None
 }
-pub(super) fn format_battery_eta(eta: Duration) -> String {
+pub(crate) fn format_battery_eta(eta: Duration) -> String {
     let total_minutes = eta.as_secs().div_ceil(60);
     let days = total_minutes / (24 * 60);
     let hours = (total_minutes % (24 * 60)) / 60;

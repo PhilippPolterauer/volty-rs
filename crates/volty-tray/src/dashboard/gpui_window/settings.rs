@@ -32,6 +32,15 @@ enum Destination {
     Close,
 }
 
+const SETTINGS_SECTIONS: [&str; 5] = [
+    "Battery alerts",
+    "Appearance & tray",
+    "Battery colors",
+    "Windows startup",
+    "About",
+];
+const ABOUT_SECTION: usize = SETTINGS_SECTIONS.len() - 1;
+
 pub(super) struct State {
     worker: Worker,
     original: Option<Draft>,
@@ -63,6 +72,19 @@ struct IconKey {
 }
 
 impl State {
+    pub(super) fn open_about(&mut self) {
+        self.show_category(ABOUT_SECTION);
+    }
+
+    pub(super) fn is_about(&self) -> bool {
+        self.category == ABOUT_SECTION
+    }
+
+    fn show_category(&mut self, category: usize) {
+        self.category = category;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
     pub(super) fn new(
         wake: impl Fn() + Send + 'static,
         backend: Arc<DashboardBackend>,
@@ -375,15 +397,19 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if self.settings.is_about() {
+            let about = super::about(p, self.brand.clone(), self.show_font_license, cx);
+            return self.settings_body(p, about, cx);
+        }
         let Some(edit) = self.settings.edit(cx) else {
-            return div().p_6().child(heading("Settings", 27.)).child(caption(
+            return self.settings_body(p, caption(
                 if self.settings.loading {
                     "Loading settings…"
                 } else {
                     "Settings are unavailable."
                 },
                 p,
-            ));
+            ), cx);
         };
         let icons = self.settings.icons(&edit, window);
         let sample_level = self.settings.icon_level;
