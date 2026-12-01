@@ -1026,7 +1026,17 @@ impl Plot {
                 .take(count)
                 .map(|&(i, color)| {
                     let device = &self.snapshot.data.devices[i];
-                    let (sample, value) = inspection(device, at, self.cadence[i]);
+                    let forecast = self
+                        .projection(i)
+                        .and_then(|projection| projection.level_at(at))
+                        .filter(|_| at > device.last_at);
+                    let (sample, value) = if let Some(level) = forecast {
+                        (None, format!("≈{level:.0}% · Forecast"))
+                    } else if at > self.snapshot.data.generated_at {
+                        (None, "No forecast".into())
+                    } else {
+                        inspection(device, at, self.cadence[i])
+                    };
                     if let Some(sample) = sample.filter(|sample| {
                         !collapsed
                             && (!sample.c

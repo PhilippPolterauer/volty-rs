@@ -102,17 +102,17 @@ impl Projection {
         Duration::from_secs(self.end_at.saturating_sub(start).max(0) as u64)
     }
 
-    fn levels_in(self, range: TimeRange) -> Option<(u8, u8)> {
-        let from = range.start.max(self.start_at);
-        let to = range.end.min(self.end_at);
-        if from > to {
+    fn level_at(self, at: i64) -> Option<f64> {
+        if !(self.start_at..=self.end_at).contains(&at) {
             return None;
         }
-        let level_at = |at| {
-            let fraction = (at - self.start_at) as f64 / (self.end_at - self.start_at) as f64;
-            f64::from(self.level) + fraction * (f64::from(self.target) - f64::from(self.level))
-        };
-        let (a, b) = (level_at(from), level_at(to));
+        let fraction = (at - self.start_at) as f64 / (self.end_at - self.start_at) as f64;
+        Some(f64::from(self.level) + fraction * (f64::from(self.target) - f64::from(self.level)))
+    }
+
+    fn levels_in(self, range: TimeRange) -> Option<(u8, u8)> {
+        let a = self.level_at(range.start.max(self.start_at))?;
+        let b = self.level_at(range.end.min(self.end_at))?;
         Some((a.min(b).floor() as u8, a.max(b).ceil() as u8))
     }
 }
