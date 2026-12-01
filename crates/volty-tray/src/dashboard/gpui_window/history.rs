@@ -8,15 +8,17 @@ use std::{
 };
 
 use gpui::{
-    div, img, prelude::*, px, rgb, uniform_list, Bounds, ClipboardItem, Context, Div, FontWeight,
-    Hsla, Pixels, RenderImage, UniformListScrollHandle, Window,
+    canvas, div, img, point, prelude::*, px, rgb, uniform_list, Bounds, ClipboardItem, Context,
+    Div, FontWeight, Hsla, PathBuilder, Pixels, RenderImage, UniformListScrollHandle, Window,
 };
 use gpui_component::{
+    button::Button,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::{Scrollbar, ScrollbarShow},
     switch::Switch,
     tooltip::Tooltip,
+    Selectable,
 };
 
 use super::{
@@ -871,13 +873,10 @@ impl Dashboard {
             .items_center()
             .gap_2()
             .child(heading("Battery trend", 17.).flex_1().min_w(px(110.)))
-            .child(super::segmented(p).children(
+            .child(history_track(p).children(
                 [(1, "24h"), (7, "7d"), (30, "30d"), (u32::MAX, "All")].map(|(days, label)| {
-                    super::segment(format!("days-{days}"), label, p, self.days == days, true)
-                        .when(self.days == days, |button| {
-                            button.bg(p.accent.opacity(0.20)).text_color(p.text)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    history_segment(format!("days-{days}"), label, p, self.days == days).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             if this.days != days {
                                 this.days = days;
                                 this.history.zoom = None;
@@ -890,7 +889,8 @@ impl Dashboard {
                                 this.refresh();
                                 cx.notify();
                             }
-                        }))
+                        }),
+                    )
                 }),
             ))
             .child(
@@ -1035,6 +1035,7 @@ impl Dashboard {
         };
         let export_snapshot = Arc::clone(snapshot);
         let enabled = count > 0 && !self.history.exporting;
+        let controls = history_control_colors(p);
         panel(p)
             .child(
                 div()
@@ -1050,115 +1051,135 @@ impl Dashboard {
                             .gap_2()
                             .cursor_pointer()
                             .child(heading("Readings", 16.))
-                            .child(caption(format!("{count} rows"), p))
+                            .child(
+                                caption(format!("{count} rows"), controls)
+                                    .text_size(px(11.))
+                                    .rounded_full()
+                                    .bg(controls.canvas)
+                                    .px_2()
+                                    .py_0p5(),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.history.collapsed = !this.history.collapsed;
                                 cx.notify();
                             })),
                     )
-                    .children(
-                        ["Visible devices", "Focused device"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, label)| {
-                                button(
-                                    format!("reading-filter-{i}"),
-                                    label,
-                                    p,
-                                    self.history.filter == i,
-                                    true,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.history.filter = i;
-                                        this.history.selected = None;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
-                    )
                     .child(
-                        button(
-                            "readings-charging",
-                            "Charging only",
-                            p,
-                            self.history.charging_only,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.history.charging_only = !this.history.charging_only;
-                            this.history.selected = None;
-                            cx.notify();
-                        })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        button(
-                            "export",
-                            if self.history.exporting {
-                                "Exporting…"
-                            } else {
-                                "↓"
-                            },
-                            p,
-                            false,
-                            enabled,
-                        )
-                        .tooltip("Export CSV")
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if enabled {
-                                    this.export_readings(
-                                        Arc::clone(&export_snapshot),
-                                        Export {
-                                            rows: Arc::clone(&export.rows),
-                                            range: export.range.clone(),
-                                            oldest_first: export.oldest_first,
+                        history_track(p).children(
+                            ["Visible devices", "Focused device"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| {
+                                    history_segment(
+                                        format!("reading-filter-{i}"),
+                                        label,
+                                        p,
+                                        self.history.filter == i,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.history.filter = i;
+                                            this.history.selected = None;
+                                            cx.notify();
                                         },
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )),
+                                    ))
+                                }),
+                        ),
                     )
                     .child(
-                        button("copy-reading", "⧉", p, false, selected_copy.is_some())
-                            .tooltip(if selected_copy.is_some() {
-                                "Copy reading"
-                            } else {
-                                "Select a row to copy"
-                            })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                if let Some((identity, reading)) = &selected_copy {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                        "{}\t{}\t{}\t{}\t{}",
-                                        platform::date(reading.t),
-                                        identity,
-                                        percent(reading.p),
-                                        voltage(reading.v),
-                                        reading.c
-                                    )));
-                                }
+                        charging_filter(p, self.history.charging_only)
+                            .ml_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history.charging_only = !this.history.charging_only;
+                                this.history.selected = None;
+                                cx.notify();
                             })),
                     )
                     .child(
-                        button(
-                            "collapse",
-                            if self.history.collapsed { "⌄" } else { "⌃" },
-                            p,
-                            false,
-                            true,
-                        )
-                        .tooltip(if self.history.collapsed {
-                            "Expand readings"
-                        } else {
-                            "Collapse readings"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.history.collapsed = !this.history.collapsed;
-                            cx.notify();
-                        })),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .ml(gpui::auto())
+                            .child(
+                                button(
+                                    "export",
+                                    if self.history.exporting {
+                                        "Exporting…"
+                                    } else {
+                                        "↓"
+                                    },
+                                    p,
+                                    false,
+                                    enabled,
+                                )
+                                .h(px(28.))
+                                .px(px(10.))
+                                .tooltip("Export CSV")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        if enabled {
+                                            this.export_readings(
+                                                Arc::clone(&export_snapshot),
+                                                Export {
+                                                    rows: Arc::clone(&export.rows),
+                                                    range: export.range.clone(),
+                                                    oldest_first: export.oldest_first,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                button("copy-reading", "⧉", p, false, selected_copy.is_some())
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .tooltip(if selected_copy.is_some() {
+                                        "Copy reading"
+                                    } else {
+                                        "Select a row to copy"
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        if let Some((identity, reading)) = &selected_copy {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                format!(
+                                                    "{}\t{}\t{}\t{}\t{}",
+                                                    platform::date(reading.t),
+                                                    identity,
+                                                    percent(reading.p),
+                                                    voltage(reading.v),
+                                                    reading.c
+                                                ),
+                                            ));
+                                        }
+                                    })),
+                            )
+                            .child(
+                                button(
+                                    "collapse",
+                                    if self.history.collapsed { "⌄" } else { "⌃" },
+                                    p,
+                                    false,
+                                    true,
+                                )
+                                .h(px(28.))
+                                .px(px(10.))
+                                .tooltip(if self.history.collapsed {
+                                    "Expand readings"
+                                } else {
+                                    "Collapse readings"
+                                })
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.history.collapsed = !this.history.collapsed;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     ),
             )
             .when(!self.history.collapsed, |view| {
@@ -1257,6 +1278,104 @@ fn chart_menu_item(label: &'static str, checked: Option<bool>, p: Colors) -> Pop
             )
             .child(caption(label, p).text_color(p.text))
     })
+}
+
+fn history_control_colors(p: Colors) -> Colors {
+    if p.dark {
+        Colors {
+            canvas: rgb(0x13171e).into(),
+            border: rgb(0x262e3b).into(),
+            raised: rgb(0x283241).into(),
+            text: rgb(0xf1f5f9).into(),
+            muted: rgb(0x8b98a9).into(),
+            ..p
+        }
+    } else {
+        Colors {
+            raised: rgb(0xe3e8ee).into(),
+            ..p
+        }
+    }
+}
+
+fn history_track(p: Colors) -> Div {
+    super::segmented(history_control_colors(p))
+        .h(px(28.))
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(6.))
+        .flex_nowrap()
+}
+
+fn history_segment(id: String, label: &'static str, p: Colors, selected: bool) -> Button {
+    let p = history_control_colors(p);
+    super::segment(id, label, p, selected, true)
+        .selected(selected)
+        .h(px(22.))
+        .px(px(10.))
+        .bg(if selected {
+            p.raised
+        } else {
+            p.canvas.opacity(0.)
+        })
+        .text_color(if selected { p.text } else { p.muted })
+}
+
+fn charging_filter(p: Colors, active: bool) -> Button {
+    let controls = history_control_colors(p);
+    let amber: Hsla = rgb(0xeab308).into();
+    let text = if !active {
+        controls.muted
+    } else if p.dark {
+        rgb(0xfacc15).into()
+    } else {
+        charging_color(p)
+    };
+    Button::new("readings-charging")
+        .selected(active)
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .border_1()
+        .bg(if active {
+            amber.opacity(0.12)
+        } else {
+            controls.canvas
+        })
+        .border_color(if active {
+            amber.opacity(0.35)
+        } else {
+            controls.border
+        })
+        .text_color(text)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let at = |x, y| bounds.origin + point(px(x), px(y));
+                            let mut bolt = PathBuilder::fill();
+                            bolt.move_to(at(6., 0.));
+                            for (x, y) in [(1., 7.), (4.5, 7.), (4., 12.), (9., 5.), (5.5, 5.)] {
+                                bolt.line_to(at(x, y));
+                            }
+                            bolt.close();
+                            if let Ok(path) = bolt.build() {
+                                window.paint_path(path, text);
+                            }
+                        },
+                    )
+                    .w(px(10.))
+                    .h(px(12.)),
+                )
+                .child("Charging only"),
+        )
 }
 
 fn charging_color(p: Colors) -> Hsla {

@@ -452,6 +452,7 @@ impl Render for Dashboard {
             window.set_window_title(&format!("Volty UI Preview — {page}"));
         }
         let root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -601,20 +602,50 @@ impl Render for Dashboard {
             Page::About => about(palette, self.brand.clone(), self.show_font_license, cx),
         };
         root.child(header)
-            .when_some(self.status.as_ref(), |root, status| {
-                root.child(
-                    div()
-                        .px_4()
-                        .py_1()
-                        .text_color(if status.is_err() {
-                            palette.danger
-                        } else {
-                            palette.muted
-                        })
-                        .child(status.as_ref().unwrap_or_else(|error| error).clone()),
-                )
-            })
+            .when_some(
+                self.status
+                    .as_ref()
+                    .and_then(|status| status.as_ref().err()),
+                |root, error| {
+                    root.child(
+                        div()
+                            .px_4()
+                            .py_1()
+                            .text_color(palette.danger)
+                            .child(error.clone()),
+                    )
+                },
+            )
             .child(div().flex_1().min_h_0().child(content))
+            .when_some(
+                self.status.as_ref().and_then(|status| status.as_ref().ok()),
+                |root, message| {
+                    root.child(
+                        panel(palette)
+                            .absolute()
+                            .right_4()
+                            .bottom_4()
+                            .when(self.page == Page::Settings, |toast| toast.bottom(px(60.)))
+                            .max_w(px(400.))
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .shadow_md()
+                            .child(left_accent(palette, palette.accent, true))
+                            .child(div().min_w_0().child(message.clone()))
+                            .child(
+                                button("dismiss-status", "×", palette, false, true)
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .tooltip("Dismiss message")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.status = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when(self.confirmation.is_some(), |root| {
                 root.child(self.confirmation_view(palette, cx))
             })
