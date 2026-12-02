@@ -1,4 +1,5 @@
 mod control_preview;
+mod controls;
 mod history;
 mod manage;
 mod physical_pixels;
@@ -15,12 +16,13 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    Disableable, Root, Theme, ThemeMode,
+    IconName, Root, Theme, ThemeMode,
 };
 use tokens::{
-    Colors, ACCENT_WIDTH, BORDER_WIDTH, CONTROL_RADIUS, PANEL_GAP, PANEL_PADDING, PANEL_RADIUS,
-    SECTION_GAP, SEGMENT_GAP, SEGMENT_INSET,
+    Colors, ACCENT_WIDTH, BORDER_WIDTH, PANEL_GAP, PANEL_PADDING, PANEL_RADIUS, SECTION_GAP,
 };
+
+use controls::{button, icon, icon_button, segment, segmented};
 
 use crate::config::AppTheme;
 
@@ -116,7 +118,8 @@ pub(super) fn open(
     });
     let open_result = Rc::new(RefCell::new(None));
     let result = Rc::clone(&open_result);
-    Application::new().run(move |cx| {
+    let app = Application::new().with_assets(controls::ControlIcons);
+    app.run(move |cx| {
         gpui_component::init(cx);
         let fonts: [&[u8]; 3] = [
             include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
@@ -642,9 +645,7 @@ impl Render for Dashboard {
                             .child(left_accent(palette.accent))
                             .child(div().min_w_0().child(message.clone()))
                             .child(
-                                button("dismiss-status", "×", palette, false, true)
-                                    .h(px(28.))
-                                    .px(px(10.))
+                                icon_button("dismiss-status", IconName::Close, palette, true, cx)
                                     .tooltip("Dismiss message")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.status = None;
@@ -685,64 +686,14 @@ fn window_control(
                 style.bg(palette.raised)
             }
         })
+        .active(move |style| {
+            if close {
+                style.bg(rgb(0xa61e14)).text_color(rgb(0xffffff))
+            } else {
+                style.bg(palette.raised.blend(palette.text.opacity(0.10)))
+            }
+        })
         .child(glyph)
-}
-
-fn button(
-    id: impl Into<gpui::SharedString>,
-    label: impl Into<gpui::SharedString>,
-    p: Colors,
-    selected: bool,
-    enabled: bool,
-) -> Button {
-    let button = Button::new(id.into()).disabled(!enabled).px_3().h(px(32.));
-    gpui::Styled::rounded(button, CONTROL_RADIUS)
-        .border(BORDER_WIDTH)
-        .border_color(if selected && enabled {
-            p.accent
-        } else {
-            p.border
-        })
-        .bg(p.raised)
-        .text_color(if enabled {
-            p.text
-        } else {
-            p.muted.opacity(0.55)
-        })
-        .child(
-            div()
-                .text_size(typography::SMALL)
-                .font_weight(LABEL_WEIGHT)
-                .child(label.into()),
-        )
-}
-
-fn segmented(p: Colors) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(SEGMENT_GAP)
-        .p(SEGMENT_INSET)
-        .rounded(CONTROL_RADIUS)
-        .bg(p.canvas)
-        .border(BORDER_WIDTH)
-        .border_color(p.border)
-}
-
-fn segment(
-    id: impl Into<gpui::SharedString>,
-    label: impl Into<gpui::SharedString>,
-    p: Colors,
-    selected: bool,
-    enabled: bool,
-) -> Button {
-    button(id, label, p, selected, enabled)
-        .border_0()
-        .h(px(27.))
-        .px_2()
-        .bg(if selected { p.raised } else { p.canvas })
-        .when(selected && enabled, |button| button.text_color(p.accent))
 }
 
 fn left_accent(color: Hsla) -> Div {
@@ -802,12 +753,13 @@ fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Das
                         .child(caption(concat!("Version ", env!("CARGO_PKG_VERSION")), p))))
                 .child("Volty monitors the battery level of supported devices from the Windows system tray.")
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("documentation", "Documentation", p, false, true)
+                    .child(button("documentation", "Documentation", p, false, true, cx)
                         .on_click(|_, _, cx| cx.open_url("https://polterbytes.github.io/volty-rs/")))
-                    .child(button("github", "Star on GitHub", p, false, true)
+                    .child(button("github", "Star on GitHub", p, false, true, cx)
                         .on_click(|_, _, cx| cx.open_url("https://github.com/polterbytes/volty-rs")))))
             .child(panel(p).min_h_0().items_start()
-                .child(button("font-license-toggle", if license { "▾ Inter font license" } else { "▸ Inter font license" }, p, false, true)
+                .child(button("font-license-toggle", "Inter font license", p, false, true, cx)
+                    .child(icon(if license { IconName::ChevronDown } else { IconName::ChevronRight }, p.text))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_font_license = !this.show_font_license;
                         cx.notify();

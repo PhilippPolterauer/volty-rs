@@ -13,15 +13,15 @@ use gpui::{
     Div, FontWeight, Hsla, PathBuilder, Pixels, RenderImage, UniformListScrollHandle, Window,
 };
 use gpui_component::{
-    button::Button,
+    button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::{Scrollbar, ScrollbarShow},
-    switch::Switch,
     tooltip::Tooltip,
-    Selectable,
+    IconName,
 };
 
+use super::controls::{button_style, checkbox, icon, icon_button, toggle};
 use super::{
     button, caption, heading, metric, numeric_caption, panel,
     physical_pixels::snap_edge,
@@ -638,22 +638,20 @@ impl Dashboard {
                     })
                     .when(short, |header| {
                         header.child(
-                            button(
-                                "toggle-short-window-devices",
-                                if show_devices {
-                                    "Devices ▾"
-                                } else {
-                                    "Devices ▸"
-                                },
-                                p,
-                                false,
-                                true,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.history.show_devices_in_short_window =
-                                    !this.history.show_devices_in_short_window;
-                                cx.notify();
-                            })),
+                            button("toggle-short-window-devices", "Devices", p, false, true, cx)
+                                .child(icon(
+                                    if show_devices {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    p.text,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.history.show_devices_in_short_window =
+                                        !this.history.show_devices_in_short_window;
+                                    cx.notify();
+                                })),
                         )
                     })
                     .child(caption(format!("{visible} visible"), p)),
@@ -877,27 +875,23 @@ impl Dashboard {
                                                         .child(name.to_owned()),
                                                 )
                                                 .child(
-                                                    button(
-                                                        format!("compare-{id}"),
-                                                        if checked { "✓" } else { "" },
-                                                        p,
+                                                    checkbox(
+                                                        gpui::SharedString::from(format!(
+                                                            "compare-{id}"
+                                                        )),
                                                         checked,
                                                         index.is_some(),
+                                                        p,
+                                                        fill,
                                                     )
-                                                    .size(px(19.))
-                                                    .px_0()
-                                                    .flex_none()
-                                                    .when(checked, |button| {
-                                                        button.border_color(accent).bg(p
-                                                            .raised
-                                                            .blend(accent.opacity(0.14)))
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(if checked {
+                                                            "Remove from comparison"
+                                                        } else {
+                                                            "Compare on chart"
+                                                        })
+                                                        .build(window, cx)
                                                     })
-                                                    .tooltip(if checked {
-                                                        "Remove from comparison"
-                                                    } else {
-                                                        "Compare on chart"
-                                                    })
-                                                    .rounded_sm()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
                                                         if index.is_some()
@@ -1103,34 +1097,38 @@ impl Dashboard {
         let view_menu = button(
             "chart-view",
             if state.fit_levels {
-                "Chart view · Fit ▾"
+                "Chart view · Fit"
             } else {
-                "Chart view ▾"
+                "Chart view"
             },
             p,
             false,
             true,
+            cx,
         )
+        .child(icon(IconName::ChevronDown, p.text))
         .dropdown_menu_with_anchor(gpui::Corner::TopRight, move |mut menu, _, _| {
             let item = |label, checked, change: fn(&mut State)| {
                 let chart = chart.clone();
-                chart_menu_item(label, checked, p).on_click(move |_, _, cx| {
-                    let _ = chart.update(cx, |this, cx| {
-                        change(&mut this.history);
-                        cx.notify();
-                    });
-                })
+                PopupMenuItem::new(label)
+                    .checked(checked)
+                    .on_click(move |_, _, cx| {
+                        let _ = chart.update(cx, |this, cx| {
+                            change(&mut this.history);
+                            cx.notify();
+                        });
+                    })
             };
             for (label, checked, change) in display_options {
-                menu = menu.item(item(label, Some(checked), change));
+                menu = menu.item(item(label, checked, change));
             }
 
             menu = menu
                 .separator()
-                .item(item(expand_label, None, |s| s.expanded = !s.expanded))
-                .item(item(select_label, None, |s| s.selecting = !s.selecting));
+                .item(item(expand_label, false, |s| s.expanded = !s.expanded))
+                .item(item(select_label, false, |s| s.selecting = !s.selecting));
             if can_reset_zoom {
-                menu = menu.item(item("Reset zoom", None, |s| s.zoom = None));
+                menu = menu.item(item("Reset zoom", false, |s| s.zoom = None));
             }
 
             menu
@@ -1147,22 +1145,28 @@ impl Dashboard {
             )
             .child(history_track(p).children(
                 [(1, "24h"), (7, "7d"), (30, "30d"), (u32::MAX, "All")].map(|(days, label)| {
-                    history_segment(format!("days-{days}"), label, p, self.days == days).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if this.days != days {
-                                this.days = days;
-                                this.history.zoom = None;
-                                this.history.selection = None;
-                                this.history.interval_readings = false;
-                                if let Some(inspector) = &this.history.inspector {
-                                    inspector
-                                        .update(cx, |inspector, cx| inspector.set_cursor(None, cx));
-                                }
-                                this.refresh();
-                                cx.notify();
-                            }
-                        }),
+                    history_segment(
+                        format!("days-{days}"),
+                        label,
+                        p,
+                        self.days == days,
+                        None,
+                        cx,
                     )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.days != days {
+                            this.days = days;
+                            this.history.zoom = None;
+                            this.history.selection = None;
+                            this.history.interval_readings = false;
+                            if let Some(inspector) = &this.history.inspector {
+                                inspector
+                                    .update(cx, |inspector, cx| inspector.set_cursor(None, cx));
+                            }
+                            this.refresh();
+                            cx.notify();
+                        }
+                    }))
                 }),
             ))
             .child(
@@ -1172,12 +1176,12 @@ impl Dashboard {
                     .gap_2()
                     .child(caption("Forecast", p))
                     .child(
-                        Switch::new("forecast")
-                            .checked(self.history.forecast_enabled)
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                this.history.forecast_enabled = *on;
+                        toggle("forecast", self.history.forecast_enabled, true, p, cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.history.forecast_enabled = !this.history.forecast_enabled;
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(view_menu);
@@ -1234,8 +1238,8 @@ impl Dashboard {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(i, label)| {
-                                    button(format!("interval-{i}"), label, p, false, true).on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                    button(format!("interval-{i}"), label, p, false, true, cx)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             match i {
                                                 0 => this.history.zoom = Some(interval),
                                                 1 => {
@@ -1249,8 +1253,7 @@ impl Dashboard {
                                                 }
                                             }
                                             cx.notify();
-                                        }),
-                                    )
+                                        }))
                                 }),
                         ),
                 )
@@ -1366,10 +1369,9 @@ impl Dashboard {
                                         label,
                                         p,
                                         selected,
+                                        self.history.scope_changed,
+                                        cx,
                                     )
-                                    .bg(controls.canvas.blend(controls.raised.opacity(
-                                        selection_amount(selected, self.history.scope_changed),
-                                    )))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             if this.history.filter != i {
@@ -1388,6 +1390,7 @@ impl Dashboard {
                             p,
                             self.history.charging_only,
                             self.history.charging_changed,
+                            cx,
                         )
                         .ml_1()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1405,19 +1408,11 @@ impl Dashboard {
                             .gap_1()
                             .ml(gpui::auto())
                             .child(
-                                button(
-                                    "export",
-                                    if self.history.exporting {
-                                        "Exporting…"
-                                    } else {
-                                        "↓"
-                                    },
-                                    p,
-                                    false,
-                                    enabled,
-                                )
-                                .h(px(28.))
-                                .px(px(10.))
+                                if self.history.exporting {
+                                    button("export", "Exporting…", p, false, false, cx).h(px(28.))
+                                } else {
+                                    icon_button("export", IconName::ArrowDown, p, enabled, cx)
+                                }
                                 .tooltip("Export CSV")
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
@@ -1437,15 +1432,20 @@ impl Dashboard {
                                 )),
                             )
                             .child(
-                                button("copy-reading", "⧉", p, false, selected_copy.is_some())
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .tooltip(if selected_copy.is_some() {
-                                        "Copy reading"
-                                    } else {
-                                        "Select a row to copy"
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                icon_button(
+                                    "copy-reading",
+                                    IconName::Copy,
+                                    p,
+                                    selected_copy.is_some(),
+                                    cx,
+                                )
+                                .tooltip(if selected_copy.is_some() {
+                                    "Copy reading"
+                                } else {
+                                    "Select a row to copy"
+                                })
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
                                         if let Some((identity, reading)) = &selected_copy {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 format!(
@@ -1458,18 +1458,21 @@ impl Dashboard {
                                                 ),
                                             ));
                                         }
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                button(
+                                icon_button(
                                     "collapse",
-                                    if self.history.collapsed { "⌄" } else { "⌃" },
+                                    if self.history.collapsed {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronUp
+                                    },
                                     p,
-                                    false,
                                     true,
+                                    cx,
                                 )
-                                .h(px(28.))
-                                .px(px(10.))
                                 .tooltip(if self.history.collapsed {
                                     "Expand readings"
                                 } else {
@@ -1498,25 +1501,32 @@ impl Dashboard {
                         .into_iter()
                         .enumerate()
                         .map(|(index, label)| {
-                            div()
-                                .id(gpui::ElementId::named_usize("sort", index))
-                                .cursor_pointer()
-                                .child(heading(
-                                    if self.history.sort == index {
-                                        format!("{label} {}", if order { "↑" } else { "↓" })
+                            if index == 5 {
+                                return heading(label, Heading::Label).into_any_element();
+                            }
+                            Button::new(("sort", index))
+                                .custom(button_style(p, cx, p.raised, p.border.opacity(0.), p.text))
+                                .focus(move |style| style.border_color(p.accent))
+                                .h(px(28.))
+                                .px_0()
+                                .w_full()
+                                .justify_start()
+                                .child(heading(label, Heading::Label).text_color(p.text))
+                                .when(self.history.sort == index, |button| {
+                                    let direction = if order {
+                                        IconName::ArrowUp
                                     } else {
-                                        label.into()
-                                    },
-                                    Heading::Label,
-                                ))
+                                        IconName::ArrowDown
+                                    };
+                                    button.child(icon(direction, p.text))
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if index < 5 {
-                                        this.history.ascending =
-                                            this.history.sort != index || !this.history.ascending;
-                                        this.history.sort = index;
-                                        cx.notify();
-                                    }
+                                    this.history.ascending =
+                                        this.history.sort != index || !this.history.ascending;
+                                    this.history.sort = index;
+                                    cx.notify();
                                 }))
+                                .into_any_element()
                         }),
                     )
                     .bg(p.raised),
@@ -1567,21 +1577,6 @@ impl Dashboard {
     }
 }
 
-fn chart_menu_item(label: &'static str, checked: Option<bool>, p: Colors) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, _| {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                caption(if checked == Some(true) { "✓" } else { "" }, p)
-                    .w(px(12.))
-                    .text_color(p.accent),
-            )
-            .child(caption(label, p).text_color(p.text))
-    })
-}
-
 const SELECTION_FADE: Duration = Duration::from_millis(140);
 
 fn selection_start() -> Option<Instant> {
@@ -1623,21 +1618,30 @@ fn history_track(p: Colors) -> Div {
         .flex_nowrap()
 }
 
-fn history_segment(id: String, label: &'static str, p: Colors, selected: bool) -> Button {
+fn history_segment(
+    id: String,
+    label: &'static str,
+    p: Colors,
+    selected: bool,
+    transition: Option<Instant>,
+    cx: &gpui::App,
+) -> Button {
     let p = p.history_controls();
-    super::segment(id, label, p, selected, true)
-        .selected(selected)
+    let fill = p
+        .canvas
+        .blend(p.raised.opacity(selection_amount(selected, transition)));
+    let p = Colors {
+        canvas: fill,
+        raised: fill,
+        ..p
+    };
+    super::segment(id, label, p, selected, true, cx)
         .h(px(22.))
         .px(px(10.))
-        .bg(if selected {
-            p.raised
-        } else {
-            p.canvas.opacity(0.)
-        })
-        .text_color(if selected { p.text } else { p.muted })
+        .rounded(px(4.))
 }
 
-fn charging_filter(p: Colors, active: bool, transition: Option<Instant>) -> Button {
+fn charging_filter(p: Colors, active: bool, transition: Option<Instant>, cx: &gpui::App) -> Button {
     let controls = p.history_controls();
     let amber: Hsla = rgb(0xeab308).into();
     let text = if !active {
@@ -1647,29 +1651,30 @@ fn charging_filter(p: Colors, active: bool, transition: Option<Instant>) -> Butt
     } else {
         charging_color(p)
     };
+    let fill = controls.canvas.blend(
+        p.surface
+            .blend(amber.opacity(0.12))
+            .opacity(selection_amount(active, transition)),
+    );
+    let border = if active {
+        amber.opacity(0.35)
+    } else {
+        controls.border
+    };
     Button::new("readings-charging")
-        .selected(active)
+        .custom(button_style(p, cx, fill, border, text))
         .h(px(28.))
         .px(px(10.))
         .rounded(px(6.))
         .border_1()
-        .bg(controls.canvas.blend(
-            p.surface
-                .blend(amber.opacity(0.12))
-                .opacity(selection_amount(active, transition)),
-        ))
-        .border_color(if active {
-            amber.opacity(0.35)
-        } else {
-            controls.border
-        })
-        .text_color(text)
+        .focus(move |style| style.border_color(p.accent))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_1()
                 .text_size(typography::SMALL)
+                .text_color(text)
                 .font_weight(typography::LABEL_WEIGHT)
                 .child(
                     canvas(

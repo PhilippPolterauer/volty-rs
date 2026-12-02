@@ -8,7 +8,7 @@ use gpui::{
     canvas, div, fill, point, prelude::*, px, quad, rgb, size, AppContext, Bounds, ContentMask,
     Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
 };
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_component::IconName;
 
 use crate::dashboard::{
     model::{DashboardDevice, DashboardPoint, OFFLINE_AFTER_SECONDS},
@@ -16,6 +16,7 @@ use crate::dashboard::{
 };
 
 use super::super::{
+    controls::icon_button,
     physical_pixels::{snap_edge, snap_stroke_width},
     typography,
 };
@@ -302,44 +303,27 @@ impl gpui::Render for Inspector {
                         .top(px(TOP_INSET + READINGS_INSET + 3.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
-                            Button::new(("toggle-hover-readings", usize::from(collapsed)))
-                                .custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(p.raised)
-                                        .border(p.border)
-                                        .hover(p.border),
-                                )
-                                .size(px(24.))
-                                .p_0()
-                                .border_1()
-                                .rounded_md()
-                                .tooltip(if collapsed {
-                                    "Show chart inspector"
+                            icon_button(
+                                "toggle-hover-readings",
+                                if collapsed {
+                                    IconName::ChevronLeft
                                 } else {
-                                    "Hide chart inspector"
-                                })
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, window, _| {
-                                            let center = bounds.center();
-                                            let direction = if collapsed { -1. } else { 1. };
-                                            let offset = px(2. * direction);
-                                            let mut path = PathBuilder::stroke(px(1.5));
-                                            path.move_to(center + point(-offset, -px(4.)));
-                                            path.line_to(center + point(offset, px(0.)));
-                                            path.line_to(center + point(-offset, px(4.)));
-                                            if let Ok(path) = path.build() {
-                                                window.paint_path(path, p.text);
-                                            }
-                                        },
-                                    )
-                                    .size(px(12.)),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.collapsed = !this.collapsed;
-                                    cx.notify();
-                                })),
+                                    IconName::ChevronRight
+                                },
+                                p,
+                                true,
+                                cx,
+                            )
+                            .size(px(24.))
+                            .tooltip(if collapsed {
+                                "Show chart inspector"
+                            } else {
+                                "Hide chart inspector"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.collapsed = !this.collapsed;
+                                cx.notify();
+                            })),
                         ),
                 )
             })

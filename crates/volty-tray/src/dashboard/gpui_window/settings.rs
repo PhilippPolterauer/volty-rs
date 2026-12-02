@@ -5,10 +5,9 @@ use gpui::{
     ScrollHandle, Subscription, Window,
 };
 use gpui_component::{
+    button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     scroll::{Scrollbar, ScrollbarShow},
-    switch::Switch,
-    Disableable,
 };
 
 use crate::{
@@ -16,6 +15,7 @@ use crate::{
     state::{TrayIconStyle, TrayIconTheme},
 };
 
+use super::controls::{button_style, toggle};
 use super::{
     button, caption, heading, panel, segment, segmented, snap_stroke_width,
     tokens::{ACCENT_WIDTH, BORDER_WIDTH, CONTROL_RADIUS, SECTION_GAP},
@@ -453,25 +453,22 @@ impl Dashboard {
         let notifications = panel(p)
             .gap_1()
             .child(heading("Battery alerts", Heading::Section))
-            .child(
-                row("Low-battery notifications", p).child(
-                    Switch::new("notify")
-                        .checked(model.notifications_enabled)
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if enabled {
-                                let draft = this.settings.draft.as_mut().unwrap();
-                                draft.preferences.notifications_enabled =
-                                    !draft.preferences.notifications_enabled;
-                                cx.notify();
-                            }
-                        })),
+            .child(row("Low-battery notifications", p).child(
+                toggle("notify", model.notifications_enabled, enabled, p, cx).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if enabled {
+                            let draft = this.settings.draft.as_mut().unwrap();
+                            draft.preferences.notifications_enabled =
+                                !draft.preferences.notifications_enabled;
+                            cx.notify();
+                        }
+                    }),
                 ),
-            )
+            ))
             .child(row("Alert thresholds (%)", p).child(input(0)))
             .child(row("Repeat interval (minutes)", p).child(input(1)))
             .child(row("Test notification", p).child(
-                button("test", "Send test", p, false, idle).on_click(cx.listener(
+                button("test", "Send test", p, false, idle, cx).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if idle {
                             this.settings.testing =
@@ -520,17 +517,21 @@ impl Dashboard {
             ))
             .child(
                 row("Percentage inside battery icon", p).child(
-                    Switch::new("icon-percent")
-                        .checked(model.show_percentage_in_battery_icon)
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if enabled {
-                                let prefs = &mut this.settings.draft.as_mut().unwrap().preferences;
-                                prefs.show_percentage_in_battery_icon =
-                                    !prefs.show_percentage_in_battery_icon;
-                                cx.notify();
-                            }
-                        })),
+                    toggle(
+                        "icon-percent",
+                        model.show_percentage_in_battery_icon,
+                        enabled,
+                        p,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if enabled {
+                            let prefs = &mut this.settings.draft.as_mut().unwrap().preferences;
+                            prefs.show_percentage_in_battery_icon =
+                                !prefs.show_percentage_in_battery_icon;
+                            cx.notify();
+                        }
+                    })),
                 ),
             )
             .child(
@@ -544,6 +545,7 @@ impl Dashboard {
                                 p,
                                 model.pinned_device.is_none(),
                                 enabled,
+                                cx,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -567,6 +569,7 @@ impl Dashboard {
                                 p,
                                 model.pinned_device.as_ref() == Some(&identity),
                                 enabled,
+                                cx,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -637,44 +640,49 @@ impl Dashboard {
                     .items_center()
                     .gap_2()
                     .child(caption("Preview level", p))
-                    .children([10, 25, 52, 80, 100].map(|level| {
-                        button(
+                    .child(segmented(p).children([10, 25, 52, 80, 100].map(|level| {
+                        segment(
                             format!("icon-level-{level}"),
                             format!("{level}%"),
                             p,
                             sample_level == level,
                             true,
+                            cx,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings.icon_level = level;
                             cx.notify();
                         }))
-                    }))
+                    })))
                     .child(tray_preview(icons.clone())),
             );
         let startup = panel(p)
             .child(heading("Windows startup", Heading::Section))
             .child(
                 row("Start Volty on sign-in", p).child(
-                    Switch::new("startup")
-                        .checked(model.start_on_boot == Some(true))
-                        .disabled(!enabled || model.start_on_boot.is_none())
-                        .when(model.start_on_boot.is_none(), |toggle| {
-                            toggle.label("Unavailable")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if enabled {
-                                let value = &mut this
-                                    .settings
-                                    .draft
-                                    .as_mut()
-                                    .unwrap()
-                                    .preferences
-                                    .start_on_boot;
-                                *value = value.map(|value| !value);
-                                cx.notify();
-                            }
-                        })),
+                    toggle(
+                        "startup",
+                        model.start_on_boot == Some(true),
+                        enabled && model.start_on_boot.is_some(),
+                        p,
+                        cx,
+                    )
+                    .when(model.start_on_boot.is_none(), |toggle| {
+                        toggle.child(caption("Unavailable", p))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if enabled {
+                            let value = &mut this
+                                .settings
+                                .draft
+                                .as_mut()
+                                .unwrap()
+                                .preferences
+                                .start_on_boot;
+                            *value = value.map(|value| !value);
+                            cx.notify();
+                        }
+                    })),
                 ),
             )
             .when_some(model.startup_error.as_ref(), |view, error| {
@@ -708,15 +716,14 @@ impl Dashboard {
                     .border_color(p.border)
                     .when_some(invalid, |bar, error| bar.child(error_text(error, p)))
                     .child(
-                        button("discard", "Discard changes", p, false, dirty && enabled).on_click(
-                            cx.listener(move |this, _, window, cx| {
+                        button("discard", "Discard changes", p, false, dirty && enabled, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if dirty && enabled {
                                     this.settings.reset(window, cx);
                                     this.sync_theme(window, cx);
                                     cx.notify();
                                 }
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         button(
@@ -729,6 +736,7 @@ impl Dashboard {
                             p,
                             true,
                             dirty && enabled && invalid.is_none(),
+                            cx,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if enabled {
@@ -763,23 +771,25 @@ impl Dashboard {
                     .enumerate()
                     .map(|(index, title)| {
                         let active = category == index;
-                        div()
-                            .id(("settings-category", index))
-                            .flex()
-                            .items_center()
+                        let fill = if active { p.raised } else { p.canvas };
+                        let border = if active {
+                            p.accent
+                        } else {
+                            p.border.opacity(0.)
+                        };
+                        let text = if active { p.text } else { p.muted };
+                        Button::new(("settings-category", index))
+                            .custom(button_style(p, cx, fill, border, text))
                             .h(px(34.))
+                            .w_full()
+                            .justify_start()
                             .pl(px(9.))
+                            .border_0()
                             .border_l(ACCENT_WIDTH)
-                            .border_color(if active {
-                                p.accent
-                            } else {
-                                gpui::transparent_black()
-                            })
                             .rounded(CONTROL_RADIUS)
-                            .cursor_pointer()
-                            .bg(if active { p.raised } else { p.canvas })
-                            .hover(move |style| style.bg(p.raised))
-                            .child(caption(title, p).when(active, |label| label.text_color(p.text)))
+                            .rounded(px(6.))
+                            .focus(move |style| style.border_color(p.accent))
+                            .child(caption(title, p).text_color(text))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings.show_category(index);
                                 cx.notify();
@@ -865,6 +875,7 @@ fn options(
                 p,
                 current == value,
                 enabled,
+                cx,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if enabled {

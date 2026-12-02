@@ -1,13 +1,15 @@
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, Entity, Window};
+use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, Entity, SharedString, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
+    IconName,
 };
 
+use super::controls::{button_style, checkbox, danger_button, icon};
 use super::{
-    button, caption, heading, panel, snap_stroke_width,
+    button, caption, heading, panel, segment, segmented, snap_stroke_width,
     tokens::{BORDER_WIDTH, SECTION_GAP},
     typography, Action, Colors, Dashboard, Heading,
 };
@@ -104,23 +106,21 @@ impl Dashboard {
         let sort_header = |column, label: &'static str| {
             let active = self.manage.sort == column;
             Button::new(("manage-sort", column))
-                .ghost()
-                .border_0()
+                .custom(button_style(p, cx, p.surface, p.border.opacity(0.), p.text))
+                .focus(move |style| style.border_color(p.accent))
                 .h(px(30.))
                 .px_0()
                 .justify_start()
                 .when(column == 1, |button| button.justify_end())
-                .child(
-                    caption(
-                        if active {
-                            format!("{label} {}", if self.manage.reverse { "↓" } else { "↑" })
-                        } else {
-                            label.into()
-                        },
-                        p,
-                    )
-                    .when(active, |label| label.text_color(p.text)),
-                )
+                .child(caption(label, p).when(active, |label| label.text_color(p.text)))
+                .when(active, |button| {
+                    let direction = if self.manage.reverse {
+                        IconName::ArrowDown
+                    } else {
+                        IconName::ArrowUp
+                    };
+                    button.child(icon(direction, p.text))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.manage.reverse = this.manage.sort == column && !this.manage.reverse;
                     this.manage.sort = column;
@@ -146,6 +146,7 @@ impl Dashboard {
                                     p,
                                     self.manage.filter == filter,
                                     true,
+                                    cx,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -300,6 +301,7 @@ impl Dashboard {
                                 p,
                                 false,
                                 allowed,
+                                cx,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -324,6 +326,7 @@ impl Dashboard {
                                 p,
                                 false,
                                 allowed,
+                                cx,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -344,26 +347,18 @@ impl Dashboard {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            button(
-                                "reset-preferences",
-                                "Reset device preferences",
-                                p,
-                                preferences,
-                                allowed,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            checkbox("reset-preferences", preferences, allowed, p, p.surface)
+                                .child(caption("Reset device preferences", p))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if allowed {
                                         this.manage.reset_preferences =
                                             !this.manage.reset_preferences;
                                         cx.notify();
                                     }
-                                },
-                            )),
+                                })),
                         )
                         .child(
-                            button("forget-device", "Review deletion", p, false, allowed)
-                                .when(allowed, |button| button.text_color(p.danger))
+                            danger_button("forget-device", "Review deletion", p, allowed, cx)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if allowed {
                                         this.request(Action::PreviewDevice {
@@ -401,13 +396,14 @@ impl Dashboard {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child(label))
-                    .children(choices.iter().map(|&days| {
-                        button(
+                    .child(segmented(p).children(choices.iter().map(|&days| {
+                        segment(
                             format!("cleanup-{index}-{days}"),
                             format!("{days}d"),
                             p,
                             days == selected,
                             allowed,
+                            cx,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if allowed {
@@ -415,16 +411,15 @@ impl Dashboard {
                                 cx.notify();
                             }
                         }))
-                    }))
+                    })))
                     .child(
-                        button(
-                            format!("cleanup-{index}"),
+                        danger_button(
+                            SharedString::from(format!("cleanup-{index}")),
                             "Review deletion",
                             p,
-                            false,
                             allowed,
+                            cx,
                         )
-                        .when(allowed, |button| button.text_color(p.danger))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if allowed {
                                 this.request(Action::PreviewCleanup(kind, selected));
@@ -452,14 +447,13 @@ impl Dashboard {
                             .when(!files.is_empty(), |header| {
                                 let files = files.clone();
                                 header.child(
-                                    button(
+                                    danger_button(
                                         "delete-all-diagnostics",
                                         "Delete all…",
                                         p,
-                                        false,
                                         allowed,
+                                        cx,
                                     )
-                                    .when(allowed, |button| button.text_color(p.danger))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             if allowed {
@@ -484,12 +478,12 @@ impl Dashboard {
                             .items_center()
                             .gap_2()
                             .child(
-                                button(
-                                    format!("artifact-{id}"),
-                                    if checked { "✓" } else { "○" },
-                                    p,
+                                checkbox(
+                                    SharedString::from(format!("artifact-{id}")),
                                     checked,
                                     allowed,
+                                    p,
+                                    p.surface,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -505,14 +499,13 @@ impl Dashboard {
                     }))
                     .when(!selected.is_empty(), |view| {
                         view.child(
-                            button(
+                            danger_button(
                                 "delete-diagnostics",
                                 "Review selected files",
                                 p,
-                                false,
                                 allowed,
+                                cx,
                             )
-                            .when(allowed, |button| button.text_color(p.danger))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if allowed {
@@ -618,7 +611,7 @@ impl Dashboard {
                             .justify_end()
                             .gap_2()
                             .child(
-                                button("cancel-operation", "Cancel", p, false, true).on_click(
+                                button("cancel-operation", "Cancel", p, false, true, cx).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.confirmation = None;
                                         cx.notify();
@@ -626,15 +619,21 @@ impl Dashboard {
                                 ),
                             )
                             .child(
-                                button("confirm-operation", confirmation.action, p, false, true)
-                                    .text_color(p.danger)
-                                    .border_color(p.danger.opacity(0.65))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                danger_button(
+                                    "confirm-operation",
+                                    confirmation.action,
+                                    p,
+                                    true,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         if let Some(answer) = this.confirmation.take() {
                                             this.request(Action::Execute(answer.operation));
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )

@@ -3,11 +3,9 @@ use std::time::Duration;
 use gpui::{
     div, prelude::*, px, rgb, Animation, AnimationExt, Context, Div, Hsla, SharedString, Window,
 };
-use gpui_component::{
-    button::{Button, ButtonCustomVariant, ButtonVariants},
-    switch::Switch,
-};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
+use super::controls::toggle;
 use super::{caption, heading, metric, panel, typography, AppTheme, Colors, Dashboard, Heading};
 
 pub(super) struct State {
@@ -144,14 +142,16 @@ impl State {
                                                     ("Light", AppTheme::Light, !p.dark),
                                                 ]
                                                 .map(|(label, theme, selected)| {
-                                                    super::segment(label, label, p, selected, true)
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.theme = theme;
-                                                                this.sync_theme(window, cx);
-                                                                cx.notify();
-                                                            },
-                                                        ))
+                                                    super::segment(
+                                                        label, label, p, selected, true, cx,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.theme = theme;
+                                                            this.sync_theme(window, cx);
+                                                            cx.notify();
+                                                        },
+                                                    ))
                                                 }),
                                             ),
                                         )
@@ -162,22 +162,22 @@ impl State {
                                                 .items_center()
                                                 .child(caption("Animations", p))
                                                 .child(
-                                                    Switch::new("control-preview-motion")
-                                                        .checked(self.animate)
-                                                        .on_click(cx.listener(
-                                                            |this, on: &bool, _, cx| {
-                                                                if let Some(state) =
-                                                                    &mut this.controls
-                                                                {
-                                                                    state.animate = *on;
-                                                                    for sample in &mut state.samples
-                                                                    {
-                                                                        sample.last_change = None;
-                                                                    }
-                                                                    cx.notify();
-                                                                }
-                                                            },
-                                                        )),
+                                                    toggle(
+                                                        "control-preview-motion",
+                                                        self.animate,
+                                                        true,
+                                                        p,
+                                                        cx,
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(state) = &mut this.controls {
+                                                            state.animate = !state.animate;
+                                                            for sample in &mut state.samples {
+                                                                sample.last_change = None;
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    })),
                                                 ),
                                         ),
                                 ),
