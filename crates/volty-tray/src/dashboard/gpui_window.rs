@@ -493,9 +493,6 @@ impl Render for Dashboard {
             window.set_window_title(&format!("Volty UI Preview — {page}"));
         }
         let root = div()
-            .track_focus(&self.focus)
-            .tab_index(-1)
-            .tab_stop(false)
             .relative()
             .flex()
             .flex_col()
@@ -503,7 +500,16 @@ impl Render for Dashboard {
             .bg(palette.canvas)
             .text_color(palette.text)
             .font_family(typography::FAMILY)
-            .text_size(typography::BODY);
+            .text_size(typography::BODY)
+            // Seed Tab navigation without intercepting native caption mouse events.
+            .child(
+                div()
+                    .absolute()
+                    .size_0()
+                    .track_focus(&self.focus)
+                    .tab_index(-1)
+                    .tab_stop(false),
+            );
         let scale = window.scale_factor();
         let header = div()
             .flex()
