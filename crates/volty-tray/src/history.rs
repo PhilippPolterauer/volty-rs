@@ -16,7 +16,7 @@ use crate::capture::unix_to_rfc3339;
 
 const DEFAULT_DAYS: u32 = 7;
 const RETENTION_SECONDS: i64 = 30 * 86_400;
-const SAMPLE_INTERVAL_SECONDS: i64 = 5 * 60;
+const SAMPLE_INTERVAL_SECONDS: i64 = 5;
 const EMPTY_MESSAGE: &str = "No battery history recorded yet.";
 
 const HISTORY_USAGE: &str =

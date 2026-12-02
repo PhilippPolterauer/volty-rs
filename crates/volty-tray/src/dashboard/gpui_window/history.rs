@@ -213,8 +213,8 @@ struct ReadingsKey {
 
 impl State {
     pub(super) fn with_preview(preview: Option<HistoryPreview>) -> Self {
-        let collapsed = preview == Some(HistoryPreview::ReadingsCollapsed);
-        Self {
+        let collapsed = preview != Some(HistoryPreview::ReadingsExpanded);
+        let mut state = Self {
             collapsed,
             hover_readings_collapsed: collapsed,
             preview_readings: matches!(
@@ -223,7 +223,9 @@ impl State {
             ),
             expanded: preview == Some(HistoryPreview::ChartExpanded),
             ..Self::default()
-        }
+        };
+        state.bridge_gaps = true;
+        state
     }
 
     fn color_slot(&self, identity: &str) -> usize {
@@ -1077,7 +1079,7 @@ impl Dashboard {
             ("Sample markers", !state.hide_markers, |s| {
                 s.hide_markers = !s.hide_markers
             }),
-            ("Dotted short gaps", state.bridge_gaps, |s| {
+            ("Bridge gaps", state.bridge_gaps, |s| {
                 s.bridge_gaps = !s.bridge_gaps
             }),
             ("Alert thresholds", !state.hide_thresholds, |s| {

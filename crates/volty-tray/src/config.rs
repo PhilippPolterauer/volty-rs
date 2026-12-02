@@ -13,7 +13,7 @@ use crate::state::{TrayIconStyle, TrayIconTheme};
 
 pub const DEFAULT_LOW_BATTERY_THRESHOLDS: &[u8] = &[20, 10, 5];
 pub const DEFAULT_LOW_BATTERY_COOLDOWN_MINUTES: u64 = 120;
-pub const DEFAULT_POLL_INTERVAL_SECONDS: u64 = 120;
+pub const DEFAULT_POLL_INTERVAL_SECONDS: u64 = 5;
 pub const DEFAULT_RETRY_INTERVAL_SECONDS: u64 = 15;
 pub const DEFAULT_BATTERY_ETA_WINDOW_MINUTES: u64 = 10;
 pub const DEFAULT_STALE_AFTER_MINUTES: u64 = 15;
@@ -232,7 +232,7 @@ impl AppConfig {
              # low_battery_thresholds = {:?}\n\
              # Minutes before repeating an alert at or below the lowest threshold; 0 disables repeats.\n\
              # low_battery_cooldown_minutes = {}\n\
-             # Seconds between successful battery readings (10-3600).\n\
+             # Seconds between successful battery readings (5-3600).\n\
              # poll_interval_seconds = {}\n\
              # Seconds between retries after a polling error (5-300).\n\
              # retry_interval_seconds = {}\n\
@@ -631,7 +631,7 @@ fn parse_toml(contents: &str, path: &Path) -> Result<AppConfig, ConfigError> {
             }
             "poll_interval_seconds" => {
                 config.poll_interval_seconds =
-                    parse_interval(value, "poll_interval_seconds", 10, 3600, "seconds", path)?;
+                    parse_interval(value, "poll_interval_seconds", 5, 3600, "seconds", path)?;
             }
             "retry_interval_seconds" => {
                 config.retry_interval_seconds =
@@ -937,6 +937,13 @@ mod tests {
                 ..AppConfig::default()
             }
         );
+        assert_eq!(
+            parse_toml("poll_interval_seconds = 5\n", path).unwrap(),
+            AppConfig {
+                poll_interval_seconds: 5,
+                ..AppConfig::default()
+            }
+        );
         for level in [
             LogLevel::Error,
             LogLevel::Warn,
@@ -1043,7 +1050,7 @@ mod tests {
             "low_battery_cooldown_minutes = -1",
             "low_battery_cooldown_minutes = \"120\"",
             "low_battery_threshold = 20",
-            "poll_interval_seconds = 9",
+            "poll_interval_seconds = 4",
             "poll_interval_seconds = 3601",
             "poll_interval_seconds = \"120\"",
             "retry_interval_seconds = 4",

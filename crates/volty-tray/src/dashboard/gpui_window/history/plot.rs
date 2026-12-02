@@ -360,8 +360,10 @@ struct Geometry {
     pixel_scale: f32,
     scale: (u8, u8),
     fit_levels: bool,
+    bridge_gaps: bool,
     projections: Vec<(usize, Projection)>,
     paths: Vec<Option<gpui::Path<Pixels>>>,
+    fills: Vec<Option<gpui::Path<Pixels>>>,
     labels: Vec<EndLabel>,
 }
 
@@ -455,6 +457,7 @@ impl Plot {
                 && cached.graph == graph
                 && cached.pixel_scale == pixel_scale
                 && cached.fit_levels == self.fit_levels
+                && cached.bridge_gaps == self.bridge_gaps
                 && cached.projections == self.projections
         }) {
             return std::cell::Ref::map(current, |cache| cache.as_ref().unwrap());
@@ -499,19 +502,83 @@ impl Plot {
                     |level| stroke_center(battery_y(graph, scale, level), width, pixel_scale);
                 let mut path = PathBuilder::stroke(width);
                 let mut drawing = false;
+                let mut points = Vec::<Point<Pixels>>::new();
                 for pair in self.samples(device, true).windows(2) {
                     let [a, b] = [pair[0], pair[1]];
-                    if connection(device, a, b, self.cadence[i]) == Connection::Observed {
+                    let connection = connection(device, a, b, self.cadence[i]);
+                    if matches!(connection, Connection::Observed)
+                        || (self.bridge_gaps && connection == Connection::ShortGap)
+                    {
+                        let start = point(x(a.t), trace_y(a.p.unwrap()));
+                        let end = point(x(b.t), trace_y(b.p.unwrap()));
                         if !drawing {
-                            path.move_to(point(x(a.t), trace_y(a.p.unwrap())));
+                            path.move_to(start);
+                            points.push(start);
                         }
-                        path.line_to(point(x(b.t), trace_y(b.p.unwrap())));
+                        points.push(end);
                         drawing = true;
                     } else {
                         drawing = false;
+                        if points.len() >= 2 {
+                            smooth_monotone_segment(&mut path, &points);
+                        }
+                        points.clear();
                     }
                 }
+                if points.len() >= 2 {
+                    smooth_monotone_segment(&mut path, &points);
+                }
                 path.build().ok()
+            })
+            .collect();
+        let fills = self
+            .visible
+            .iter()
+            .map(|&(i, _)| {
+                let device = &self.snapshot.data.devices[i];
+                if self.focused.as_deref() != Some(device.identity.as_str()) {
+                    return None;
+                }
+                let width = snap_stroke_width(trace_width(true), pixel_scale);
+                let trace_y =
+                    |level| stroke_center(battery_y(graph, scale, level), width, pixel_scale);
+                let mut fill = PathBuilder::fill();
+                let mut points = Vec::<Point<Pixels>>::new();
+                let mut drawing = false;
+                for pair in self.samples(device, true).windows(2) {
+                    let [a, b] = [pair[0], pair[1]];
+                    let connection = connection(device, a, b, self.cadence[i]);
+                    if matches!(connection, Connection::Observed)
+                        || (self.bridge_gaps && connection == Connection::ShortGap)
+                    {
+                        let start = point(x(a.t), trace_y(a.p.unwrap()));
+                        let end = point(x(b.t), trace_y(b.p.unwrap()));
+                        if !drawing {
+                            points.clear();
+                            points.push(start);
+                        }
+                        points.push(end);
+                        drawing = true;
+                    } else {
+                        drawing = false;
+                        if points.len() >= 2 {
+                            fill.move_to(points[0]);
+                            smooth_monotone_segment(&mut fill, &points);
+                            fill.line_to(point(points.last().unwrap().x, graph.bottom()));
+                            fill.line_to(point(points[0].x, graph.bottom()));
+                            fill.close();
+                        }
+                        points.clear();
+                    }
+                }
+                if points.len() >= 2 {
+                    fill.move_to(points[0]);
+                    smooth_monotone_segment(&mut fill, &points);
+                    fill.line_to(point(points.last().unwrap().x, graph.bottom()));
+                    fill.line_to(point(points[0].x, graph.bottom()));
+                    fill.close();
+                }
+                fill.build().ok()
             })
             .collect();
         let mut labels: Vec<_> = self
@@ -554,8 +621,10 @@ impl Plot {
             pixel_scale,
             scale,
             fit_levels: self.fit_levels,
+            bridge_gaps: self.bridge_gaps,
             projections: self.projections.clone(),
             paths,
+            fills,
             labels,
         });
         std::cell::Ref::map(self.geometry.0.borrow(), |cache| cache.as_ref().unwrap())
@@ -807,6 +876,11 @@ impl Plot {
                 let ink = color.opacity(opacity);
                 let width = snap_stroke_width(trace_width(focused), pixel_scale);
                 let samples = self.samples(device, true);
+                if focused {
+                    if let Some(path) = &geometry.fills[row] {
+                        window.paint_path(path.clone(), ink.opacity(0.07));
+                    }
+                }
                 if let Some(path) = &geometry.paths[row] {
                     window.paint_path(path.clone(), ink);
                 }
@@ -1356,6 +1430,51 @@ fn dot(window: &mut Window, center: Point<Pixels>, radius: f32, color: Hsla) {
         color,
         gpui::BorderStyle::Solid,
     ));
+}
+
+fn smooth_monotone_segment(path: &mut PathBuilder, points: &[Point<Pixels>]) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut slopes = Vec::with_capacity(points.len().saturating_sub(1));
+    for pair in points.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let dx = f32::from(b.x - a.x);
+        if dx > 0. {
+            slopes.push(f32::from(b.y - a.y) / dx);
+        } else {
+            slopes.push(0.);
+        }
+    }
+    let mut tangents = vec![0.; points.len()];
+    tangents[0] = slopes[0];
+    for index in 1..points.len() - 1 {
+        let left = slopes[index - 1];
+        let right = slopes[index];
+        tangents[index] = if left == 0. || right == 0. || left.signum() != right.signum() {
+            0.
+        } else {
+            2. * left * right / (left + right)
+        };
+    }
+    tangents[points.len() - 1] = slopes[slopes.len() - 1];
+
+    for index in 0..slopes.len() {
+        let a = points[index];
+        let b = points[index + 1];
+        let dx = f32::from(b.x - a.x) / 3.;
+        path.cubic_bezier_to(
+            b,
+            point(
+                px(f32::from(a.x) + dx),
+                px(f32::from(a.y) + tangents[index] * dx),
+            ),
+            point(
+                px(f32::from(b.x) - dx),
+                px(f32::from(b.y) - tangents[index + 1] * dx),
+            ),
+        );
+    }
 }
 
 fn dashed_line(
