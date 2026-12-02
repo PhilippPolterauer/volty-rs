@@ -155,7 +155,11 @@ pub(super) fn open(
             },
             move |window, cx| {
                 let view = cx.new(|cx: &mut Context<Dashboard>| {
+                    // Start Tab navigation inside the GPUI component root.
+                    let focus = cx.focus_handle();
+                    window.focus(&focus);
                     let mut dashboard = Dashboard {
+                        focus,
                         worker,
                         settings,
                         signals,
@@ -252,6 +256,7 @@ pub(super) fn open(
 }
 
 struct Dashboard {
+    focus: gpui::FocusHandle,
     brand: Arc<RenderImage>,
     show_font_license: bool,
     worker: Worker,
@@ -488,6 +493,9 @@ impl Render for Dashboard {
             window.set_window_title(&format!("Volty UI Preview — {page}"));
         }
         let root = div()
+            .track_focus(&self.focus)
+            .tab_index(-1)
+            .tab_stop(false)
             .relative()
             .flex()
             .flex_col()
@@ -501,17 +509,16 @@ impl Render for Dashboard {
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .pl_2()
+            .h(px(49.))
             .border_b(snap_stroke_width(BORDER_WIDTH, scale))
             .border_color(palette.border)
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_2()
-                    .pl_2()
-                    .pr_3()
+                    .px_4()
                     .font_weight(Heading::TitleBar.weight())
                     .text_size(Heading::TitleBar.size())
                     .child(img(self.brand.clone()).size(px(18.)))
@@ -532,7 +539,8 @@ impl Render for Dashboard {
                             .id(label)
                             .group("navigation-tab")
                             .relative()
-                            .mx_1()
+                            .flex_none()
+                            .mr_1()
                             .h_full()
                             .child(
                                 Button::new(label)
@@ -544,7 +552,7 @@ impl Render for Dashboard {
                                     .border_0()
                                     .rounded_none()
                                     .h_full()
-                                    .px_2()
+                                    .px_3()
                                     .child(
                                         div()
                                             .id("label")
@@ -579,11 +587,11 @@ impl Render for Dashboard {
                     }),
                 )
             })
-            .h(px(49.))
             .child(
                 div()
                     .id("title-bar-drag")
                     .flex_1()
+                    .min_w(px(48.))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
@@ -773,7 +781,7 @@ fn typography(p: Colors) -> Div {
         (
             "A",
             segoe,
-            "Previous · 12 px regular",
+            "12 px regular",
             12.,
             FontWeight::NORMAL,
             p.muted,

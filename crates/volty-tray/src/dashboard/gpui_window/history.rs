@@ -25,7 +25,7 @@ use super::controls::{button_style, checkbox, icon, icon_button, toggle};
 use super::{
     button, caption, heading, metric, numeric_caption, panel,
     physical_pixels::snap_edge,
-    tokens::{BORDER_WIDTH, SECTION_GAP},
+    tokens::{BORDER_WIDTH, PAGE_PADDING, SECTION_GAP},
     typography, Colors, Dashboard, Heading, HistoryPreview, Snapshot,
 };
 use crate::app::format_battery_eta;
@@ -481,7 +481,7 @@ impl Dashboard {
     ) -> Div {
         let Some(snapshot) = self.snapshot.clone() else {
             return div()
-                .p_6()
+                .p_4()
                 .child(heading("Battery history", Heading::Page))
                 .child(caption(
                     if self.loading {
@@ -511,9 +511,11 @@ impl Dashboard {
         let content = div()
             .flex()
             .flex_col()
-            .gap(SECTION_GAP)
-            .p_3()
-            .when(compact, |content| content.pt_1().gap_2())
+            .gap(PAGE_PADDING)
+            .p(PAGE_PADDING)
+            .when(compact, |content| {
+                content.px(SECTION_GAP).pt_2().gap(SECTION_GAP)
+            })
             .child(self.summary(&snapshot, now, compact, p, cx))
             .when(!snapshot.data.devices.is_empty(), |div| {
                 div.child(self.trend(
@@ -527,7 +529,7 @@ impl Dashboard {
                     window,
                     cx,
                 ))
-                .child(self.readings_table(&snapshot, range, p, cx))
+                .child(self.readings_table(&snapshot, range, p, window, cx))
             });
         if compact {
             div()
@@ -989,12 +991,13 @@ impl Dashboard {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .when(compact, |summary| summary.gap_1())
+            .gap_3()
+            .when(compact, |summary| summary.gap_2())
             .child(
                 div()
                     .flex()
                     .gap_x_3()
+                    .gap_y_1()
                     .items_center()
                     .when(compact, |title| title.flex_wrap())
                     .when(!compact, |title| title.flex_col().items_start())
@@ -1006,9 +1009,9 @@ impl Dashboard {
             .child(
                 panel(p)
                     .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .when(compact, |metrics| metrics.py_1())
+                    .gap_0()
+                    .px_0()
+                    .when(compact, |metrics| metrics.py_2())
                     .children([
                         ("Time online", recorded.map(|i| human_duration(snapshot.charts[i].online_seconds)),
                             device.map(|d| {
@@ -1031,7 +1034,8 @@ impl Dashboard {
                             })))
                             .flex_1()
                             .min_w_0()
-                            .when(i != 0, |metric| metric.pl_3().border_l_1().border_color(p.border))
+                            .px_3()
+                            .when(i != 0, |metric| metric.border_l(BORDER_WIDTH).border_color(p.border))
                             .child(caption(label, p).text_color(kind.map_or(p.text, |kind| kind.legend_color(p))))
                             .child(metric(value.unwrap_or_else(|| "—".into()), compact)
                                 .id(("history-metric", i))
@@ -1137,7 +1141,8 @@ impl Dashboard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_x(SECTION_GAP)
+            .gap_y_2()
             .child(
                 heading("Battery trend", Heading::Section)
                     .flex_1()
@@ -1265,6 +1270,7 @@ impl Dashboard {
         snapshot: &Arc<Snapshot>,
         range: TimeRange,
         p: Colors,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let rows = self.history.readings(snapshot, range);
@@ -1285,6 +1291,11 @@ impl Dashboard {
             .cloned();
         let selected_copy = selected.clone();
         let entity = cx.weak_entity();
+        let visible_rows = if window.viewport_size().height < px(640.) {
+            4
+        } else {
+            6
+        };
         let table = uniform_list("recorded-rows", count, move |indices, _, _| {
             indices
                 .map(|index| {
@@ -1319,7 +1330,7 @@ impl Dashboard {
                 .collect()
         })
         .track_scroll(self.history.scroll.clone())
-        .h(px(190.))
+        .h(READING_ROW_HEIGHT * count.min(visible_rows) as f32)
         .w_full();
         let export = Export {
             rows: Arc::clone(&rows),
@@ -1330,16 +1341,20 @@ impl Dashboard {
         let enabled = count > 0 && !self.history.exporting;
         let controls = p.history_controls();
         panel(p)
+            .gap_0()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_x_3()
+                    .gap_y_2()
+                    .when(!self.history.collapsed, |toolbar| toolbar.mb_3())
                     .child(
                         div()
                             .id("readings-heading")
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
@@ -1358,7 +1373,7 @@ impl Dashboard {
                             })),
                     )
                     .child(
-                        history_track(p).children(
+                        history_track(p).flex_none().children(
                             ["Visible devices", "Focused device"]
                                 .into_iter()
                                 .enumerate()
@@ -1392,7 +1407,7 @@ impl Dashboard {
                             self.history.charging_changed,
                             cx,
                         )
-                        .ml_1()
+                        .flex_none()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.history.charging_only = !this.history.charging_only;
                             this.history.charging_changed = selection_start();
@@ -1533,7 +1548,7 @@ impl Dashboard {
                 )
                 .when(count > 0, |div| div.child(table))
                 .when(count == 0, |div| {
-                    div.child(caption("No readings match this view.", p))
+                    div.child(caption("No readings match this view.", p).mt_2().px_2())
                 })
             })
     }
@@ -1741,21 +1756,24 @@ fn device_icon(identity: &str, name: &str, dark: bool) -> Option<Arc<RenderImage
     Some(ICONS[icon][usize::from(dark)].clone())
 }
 
+const READING_ROW_HEIGHT: Pixels = px(32.);
+
 fn table_row<T: IntoElement>(cells: impl IntoIterator<Item = T>) -> Div {
     div()
-        .h(px(32.))
+        .h(READING_ROW_HEIGHT)
+        .w_full()
         .flex()
         .items_center()
-        .gap_2()
         .px_2()
         .children(
             cells
                 .into_iter()
-                .zip([2., 2., 1., 1., 1., 1.])
-                .map(|(cell, width)| {
+                .zip([0.27, 0.21, 0.13, 0.13, 0.16, 0.10])
+                .map(|(cell, fraction)| {
                     div()
-                        .w(gpui::relative(width / 8.))
+                        .w(gpui::relative(fraction))
                         .min_w_0()
+                        .pr_1()
                         .truncate()
                         .child(cell)
                 }),

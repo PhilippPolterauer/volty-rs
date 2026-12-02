@@ -1,5 +1,7 @@
 use gpui::{px, rgb, Hsla, Pixels, Rems};
 
+pub(super) const PAGE_PADDING: Rems = Rems(1.);
+
 pub(super) const SECTION_GAP: Rems = Rems(0.75);
 pub(super) const PANEL_GAP: Rems = Rems(0.5);
 pub(super) const PANEL_PADDING: Rems = Rems(0.75);

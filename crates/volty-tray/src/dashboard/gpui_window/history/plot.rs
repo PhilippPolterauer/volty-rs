@@ -26,7 +26,7 @@ use super::{
 };
 
 const LEFT_INSET: f32 = 122.;
-const RIGHT_INSET: f32 = 150.;
+const RIGHT_INSET: f32 = 156.;
 const LABEL_HEIGHT: f32 = 17.;
 const TOP_INSET: f32 = 7.;
 const READINGS_INSET: f32 = 9.;
@@ -468,7 +468,6 @@ impl Plot {
                 let forecast_levels = self
                     .projections(i)
                     .filter_map(|projection| projection.levels_in(self.range))
-                    .into_iter()
                     .flat_map(|(low, high)| [Some(low), Some(high)]);
                 for level in points
                     .iter()
@@ -916,7 +915,7 @@ impl Plot {
             let text = window
                 .text_system()
                 .line_wrapper(runs[1].font.clone(), font_size)
-                .truncate_line(text.into(), px(RIGHT_INSET - 22.), "…", &mut runs);
+                .truncate_line(text.into(), px(RIGHT_INSET - 16.), "…", &mut runs);
             let shaped = window
                 .text_system()
                 .shape_line(text, font_size, &runs, None);

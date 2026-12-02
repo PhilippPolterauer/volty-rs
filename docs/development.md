@@ -73,8 +73,8 @@ display's DPI and include Volty's custom title bar.
 Use `-Theme Light` for the light set or `-NoBuild` to reuse a current preview
 build. The command prints each PNG path and closes its preview when done.
 
-`Typography` compares the current Verdana treatment with other weights, sizes,
-contrasts, and fonts using the selected theme.
+`Typography` compares the current Inter treatment with Verdana and other
+weights, sizes, contrasts, and fonts using the selected theme.
 
 The native dashboard uses GPUI. Release builds need the Windows SDK's
 `fxc.exe`, which GPUI locates automatically or via `GPUI_FXC_PATH`.
