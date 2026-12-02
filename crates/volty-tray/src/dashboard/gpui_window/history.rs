@@ -688,17 +688,6 @@ impl Dashboard {
                                         reading.and_then(|reading| reading.level.value()).or_else(
                                             || recorded.and_then(|device| device.latest_percent),
                                         );
-                                    let status = if reading.is_some() {
-                                        "Online"
-                                    } else if live.is_some() {
-                                        "Detected"
-                                    } else if recorded.is_some_and(|d| d.online) {
-                                        "Recently seen"
-                                    } else if recorded.is_some() {
-                                        "Offline"
-                                    } else {
-                                        "Not detected"
-                                    };
                                     let accent = series_color(self.history.color_slot(id), p.dark);
                                     let active = self.history.focused.as_deref() == Some(id);
                                     let transition = self
@@ -711,8 +700,9 @@ impl Dashboard {
                                         .map(|(_, start)| *start);
                                     let tint = selection_amount(active, transition);
                                     let fill = p.surface.blend(
-                                        accent.opacity(tint * if p.dark { 0.18 } else { 0.12 }),
+                                        accent.opacity(tint * if p.dark { 0.14 } else { 0.09 }),
                                     );
+                                    let border = p.border.blend(accent.opacity(0.55 * tint));
                                     let checked =
                                         index.is_some() && self.history.compared.contains(id);
                                     let focus = id.to_owned();
@@ -757,15 +747,76 @@ impl Dashboard {
                                             .iter()
                                             .any(|&threshold| level <= threshold)
                                     });
-                                    panel(p)
-                                        .p_2()
-                                        .rounded(px(11.))
+                                    let (status, dot) = if charging {
+                                        ("⚡ Charging", None)
+                                    } else if reading.is_some() {
+                                        ("Online", Some(p.accent))
+                                    } else if live.is_some() {
+                                        ("Detected", Some(p.muted))
+                                    } else if recorded.is_some_and(|d| d.online) {
+                                        ("Recently seen", Some(p.muted))
+                                    } else if recorded.is_some() {
+                                        ("Offline", Some(p.muted.opacity(0.45)))
+                                    } else {
+                                        ("Not detected", Some(p.muted.opacity(0.45)))
+                                    };
+                                    let status = div()
+                                        .flex()
+                                        .items_center()
+                                        .min_w_0()
                                         .gap_1()
-                                        .when(compact, |card| card.w(px(198.)).py_1())
+                                        .when(low, |row| {
+                                            row.child(
+                                                caption("Low", p)
+                                                    .flex_none()
+                                                    .mr(px(2.))
+                                                    .text_size(typography::SMALL)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.danger),
+                                            )
+                                        })
+                                        .when_some(dot, |row, color| {
+                                            row.child(
+                                                div()
+                                                    .size(px(5.))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(color),
+                                            )
+                                        })
+                                        .child(
+                                            caption(status, p)
+                                                .text_size(typography::SMALL)
+                                                .when(charging, |label| {
+                                                    label.text_color(charging_color(p))
+                                                })
+                                                .truncate(),
+                                        );
+                                    let progress = div()
+                                        .h(px(5.))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(p.raised.blend(p.text.opacity(0.10)))
+                                        .when_some(
+                                            level.filter(|&level| level > 0),
+                                            |track, level| {
+                                                track.child(
+                                                    div().h_full().rounded_full().bg(accent).w(
+                                                        gpui::relative(
+                                                            f32::from(level.min(100)) / 100.,
+                                                        ),
+                                                    ),
+                                                )
+                                            },
+                                        );
+                                    panel(p)
+                                        .px(px(11.))
+                                        .py_2()
+                                        .gap_1()
+                                        .when(compact, |card| card.w(px(198.)).py_1().gap(px(3.)))
                                         .relative()
                                         .bg(fill)
-                                        .border_color(accent.opacity(0.24 * tint))
-                                        .when(active, |card| card.shadow_sm())
+                                        .border_color(border)
                                         .id(gpui::SharedString::from(format!("device-card-{id}")))
                                         .tooltip({
                                             let label = format!("Focus {name}");
@@ -790,13 +841,24 @@ impl Dashboard {
                                                 cx.notify();
                                             }
                                         }))
+                                        .when(tint > 0., |card| {
+                                            card.child(
+                                                super::left_accent(accent.opacity(tint))
+                                                    .left(px(3.))
+                                                    .top_2()
+                                                    .bottom_2()
+                                                    .w(px(2.)),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap_2()
-                                                .children(device_icon(id, name, p.dark).map(
-                                                    |icon| img(icon).size(px(14.)).opacity(0.7),
+                                                .child(div().size(px(14.)).flex_none().children(
+                                                    device_icon(id, name, p.dark).map(|icon| {
+                                                        img(icon).size_full().opacity(0.8)
+                                                    }),
                                                 ))
                                                 .child(
                                                     div()
@@ -822,8 +884,14 @@ impl Dashboard {
                                                         checked,
                                                         index.is_some(),
                                                     )
-                                                    .size(px(17.))
+                                                    .size(px(19.))
                                                     .px_0()
+                                                    .flex_none()
+                                                    .when(checked, |button| {
+                                                        button.border_color(accent).bg(p
+                                                            .raised
+                                                            .blend(accent.opacity(0.14)))
+                                                    })
                                                     .tooltip(if checked {
                                                         "Remove from comparison"
                                                     } else {
@@ -851,33 +919,24 @@ impl Dashboard {
                                                 .flex()
                                                 .justify_between()
                                                 .items_center()
+                                                .gap_1()
                                                 .child(
-                                                    metric(level_text, true)
-                                                        .text_color(accent)
-                                                        .when(compact, |level| {
-                                                            level.line_height(px(22.))
+                                                    metric(level_text, false)
+                                                        .flex_none()
+                                                        .line_height(px(24.))
+                                                        .text_color(if level.is_some() {
+                                                            accent
+                                                        } else {
+                                                            p.muted
                                                         }),
                                                 )
-                                                .map(|div| {
-                                                    div.child(
-                                                        caption(if low { "Low" } else { "" }, p)
-                                                            .text_color(p.danger),
-                                                    )
-                                                    .child(if charging {
-                                                        caption("⚡ Charging", p)
-                                                            .text_color(charging_color(p))
-                                                    } else {
-                                                        caption(status, p)
-                                                    })
-                                                }),
+                                                .child(status),
                                         )
-                                        .child(div().rounded_md().h(px(4.)).bg(p.raised).child(
-                                            div().h_full().rounded_md().bg(accent).w(
-                                                gpui::relative(level.unwrap_or(0) as f32 / 100.),
-                                            ),
-                                        ))
+                                        .child(progress)
                                         .when_some(runtime, |card, runtime| {
-                                            card.child(numeric_caption(runtime, p))
+                                            card.child(
+                                                numeric_caption(runtime, p).line_height(px(16.)),
+                                            )
                                         })
                                 }),
                         ),
