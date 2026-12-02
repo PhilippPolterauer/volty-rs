@@ -22,7 +22,10 @@ use gpui_component::{
     Selectable,
 };
 
-use super::{button, caption, heading, panel, Colors, Dashboard, HistoryPreview, Snapshot};
+use super::{
+    button, caption, heading, panel, physical_pixels::snap_edge, Colors, Dashboard, HistoryPreview,
+    Snapshot,
+};
 use crate::app::format_battery_eta;
 use crate::dashboard::{
     live::{LiveDevice, LiveLevel, LiveReading},
@@ -1629,7 +1632,10 @@ fn charging_filter(p: Colors, active: bool, transition: Option<Instant>) -> Butt
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, window, _| {
-                            let at = |x, y| bounds.origin + point(px(x), px(y));
+                            let origin = bounds
+                                .origin
+                                .map(|edge| snap_edge(edge, window.scale_factor()));
+                            let at = |x, y| origin + point(px(x), px(y));
                             let mut bolt = PathBuilder::fill();
                             bolt.move_to(at(6., 0.));
                             for (x, y) in [(1., 7.), (4.5, 7.), (4., 12.), (9., 5.), (5.5, 5.)] {

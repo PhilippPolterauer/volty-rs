@@ -6,7 +6,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
 };
 
-use super::{button, caption, heading, panel, Action, Colors, Dashboard};
+use super::{button, caption, heading, panel, snap_stroke_width, Action, Colors, Dashboard};
 use crate::dashboard::{management::CleanupKind, window::platform};
 
 pub(super) struct State {
@@ -123,6 +123,7 @@ impl Dashboard {
                     cx.notify();
                 }))
         };
+        let rule_width = snap_stroke_width(px(1.), window.scale_factor());
         let devices = panel(p)
             .child(heading("Devices", 18.))
             .child(
@@ -159,7 +160,7 @@ impl Dashboard {
                     .items_center()
                     .gap_3()
                     .px_2()
-                    .border_b_1()
+                    .border_b(rule_width)
                     .border_color(p.border)
                     .child(div().flex_1().child(sort_header(0, "Device")))
                     .child(
@@ -204,7 +205,7 @@ impl Dashboard {
                             .items_center()
                             .gap_3()
                             .px_2()
-                            .border_b_1()
+                            .border_b(rule_width)
                             .border_color(p.border.opacity(0.65))
                             .bg(if active { p.raised } else { p.surface })
                             .cursor_pointer()

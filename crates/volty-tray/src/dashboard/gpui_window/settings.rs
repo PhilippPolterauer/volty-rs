@@ -1,7 +1,7 @@
 use std::{io, sync::Arc};
 
 use gpui::{
-    div, img, point, prelude::*, px, rgb, Context, Div, Entity, PromptLevel, RenderImage,
+    div, img, point, prelude::*, px, rgb, Context, Div, Entity, Pixels, PromptLevel, RenderImage,
     ScrollHandle, Subscription, Window,
 };
 use gpui_component::{
@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    button, caption, heading, panel, segment, segmented, Colors, Dashboard, DashboardBackend, Page,
-    SettingsPreview,
+    button, caption, heading, panel, segment, segmented, snap_stroke_width, Colors, Dashboard,
+    DashboardBackend, Page, SettingsPreview,
 };
 use crate::dashboard::{
     management::SettingsData,
@@ -397,13 +397,14 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let rule_width = snap_stroke_width(px(1.), window.scale_factor());
         if self.settings.is_about() {
             let about = super::about(p, self.brand.clone(), self.show_font_license, cx);
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(self.settings_body(p, about, cx));
+                .child(self.settings_body(p, about, rule_width, cx));
         }
         let Some(edit) = self.settings.edit(cx) else {
             return div()
@@ -420,6 +421,7 @@ impl Dashboard {
                         },
                         p,
                     ),
+                    rule_width,
                     cx,
                 ));
         };
@@ -691,7 +693,7 @@ impl Dashboard {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.settings_body(p, section, cx))
+            .child(self.settings_body(p, section, rule_width, cx))
             .child(
                 div()
                     .flex_none()
@@ -701,7 +703,7 @@ impl Dashboard {
                     .gap_2()
                     .px_6()
                     .py_2()
-                    .border_t_1()
+                    .border_t(rule_width)
                     .border_color(p.border)
                     .when_some(invalid, |bar, error| bar.child(error_text(error, p)))
                     .child(
@@ -736,7 +738,13 @@ impl Dashboard {
             )
     }
 
-    fn settings_body(&self, p: Colors, content: Div, cx: &mut Context<Self>) -> Div {
+    fn settings_body(
+        &self,
+        p: Colors,
+        content: Div,
+        rule_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let category = self.settings.category;
         let categories = div()
             .flex()
@@ -745,7 +753,7 @@ impl Dashboard {
             .p_3()
             .w(px(155.))
             .flex_none()
-            .border_r_1()
+            .border_r(rule_width)
             .border_color(p.border)
             .child(heading("Settings", 22.).px_1().pb_2())
             .children(

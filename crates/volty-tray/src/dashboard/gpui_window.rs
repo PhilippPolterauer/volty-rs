@@ -1,6 +1,7 @@
 mod control_preview;
 mod history;
 mod manage;
+mod physical_pixels;
 mod settings;
 
 use std::{borrow::Cow, cell::RefCell, error::Error, rc::Rc, sync::Arc};
@@ -17,6 +18,7 @@ use gpui_component::{
 
 use crate::config::AppTheme;
 
+use self::physical_pixels::snap_stroke_width;
 use super::{
     live::LiveDevice,
     management::DashboardBackend,
@@ -487,13 +489,14 @@ impl Render for Dashboard {
             .text_color(palette.text)
             .font_family(UI_FONT_FAMILY)
             .text_size(px(13.));
+        let scale = window.scale_factor();
         let header = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_1()
             .pl_2()
-            .border_b_1()
+            .border_b(snap_stroke_width(px(1.), scale))
             .border_color(palette.border)
             .child(
                 div()
@@ -561,7 +564,7 @@ impl Render for Dashboard {
                                         .bottom_0()
                                         .left_0()
                                         .right_0()
-                                        .h(px(2.))
+                                        .h(snap_stroke_width(px(2.), scale))
                                         .rounded_full()
                                         .bg(palette.accent),
                                 )
