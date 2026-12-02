@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    button, caption, heading, panel, segment, segmented, snap_stroke_width, Colors, Dashboard,
-    DashboardBackend, Page, SettingsPreview,
+    button, caption, heading, panel, segment, segmented, snap_stroke_width, typography, Colors,
+    Dashboard, DashboardBackend, Heading, Page, SettingsPreview,
 };
 use crate::dashboard::{
     management::SettingsData,
@@ -451,7 +451,7 @@ impl Dashboard {
             .and_then(|(edit, original)| edit.update(original).err());
         let notifications = panel(p)
             .gap_1()
-            .child(heading("Battery alerts", 18.))
+            .child(heading("Battery alerts", Heading::Section))
             .child(
                 row("Low-battery notifications", p).child(
                     Switch::new("notify")
@@ -481,7 +481,7 @@ impl Dashboard {
                 )),
             ));
         let appearance = panel(p)
-            .child(heading("Appearance & tray", 18.))
+            .child(heading("Appearance & tray", Heading::Section))
             .child(options(
                 "App theme",
                 model.app_theme.as_str(),
@@ -585,7 +585,7 @@ impl Dashboard {
             )
             .child(row("Live tray preview", p).child(tray_preview(icons.clone())));
         let colors = panel(p)
-            .child(heading("Battery color map", 18.))
+            .child(heading("Battery color map", Heading::Section))
             .when_some(edit.colors().ok(), |panel, map| {
                 panel
                     .child(
@@ -652,7 +652,7 @@ impl Dashboard {
                     .child(tray_preview(icons.clone())),
             );
         let startup = panel(p)
-            .child(heading("Windows startup", 18.))
+            .child(heading("Windows startup", Heading::Section))
             .child(
                 row("Start Volty on sign-in", p).child(
                     Switch::new("startup")
@@ -755,7 +755,7 @@ impl Dashboard {
             .flex_none()
             .border_r(rule_width)
             .border_color(p.border)
-            .child(heading("Settings", 22.).px_1().pb_2())
+            .child(heading("Settings", Heading::Page).px_1().pb_2())
             .children(
                 SETTINGS_SECTIONS
                     .into_iter()
@@ -829,7 +829,7 @@ fn tray_preview(icons: [Option<Arc<RenderImage>>; 2]) -> Div {
                         .h(px(30.))
                         .bg(rgb(background))
                         .text_color(rgb(text))
-                        .text_size(px(12.))
+                        .text_size(typography::SMALL)
                         .child(label)
                         .child(img(icon).size(px(21.)))
                 })

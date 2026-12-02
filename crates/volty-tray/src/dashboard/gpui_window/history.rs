@@ -23,8 +23,8 @@ use gpui_component::{
 };
 
 use super::{
-    button, caption, heading, panel, physical_pixels::snap_edge, Colors, Dashboard, HistoryPreview,
-    Snapshot,
+    button, caption, heading, metric, numeric_caption, panel, physical_pixels::snap_edge,
+    typography, Colors, Dashboard, Heading, HistoryPreview, Snapshot,
 };
 use crate::app::format_battery_eta;
 use crate::dashboard::{
@@ -480,7 +480,7 @@ impl Dashboard {
         let Some(snapshot) = self.snapshot.clone() else {
             return div()
                 .p_6()
-                .child(heading("Battery history", 27.))
+                .child(heading("Battery history", Heading::Page))
                 .child(caption(
                     if self.loading {
                         "Loading history…"
@@ -631,7 +631,9 @@ impl Dashboard {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .when(!short, |header| header.child(heading("Devices", 16.)))
+                    .when(!short, |header| {
+                        header.child(heading("Devices", Heading::Section))
+                    })
                     .when(short, |header| {
                         header.child(
                             button(
@@ -804,9 +806,9 @@ impl Dashboard {
                                                         .truncate()
                                                         .cursor_pointer()
                                                         .font_weight(if active {
-                                                            FontWeight::SEMIBOLD
+                                                            typography::EMPHASIS_WEIGHT
                                                         } else {
-                                                            FontWeight::MEDIUM
+                                                            FontWeight::NORMAL
                                                         })
                                                         .child(name.to_owned()),
                                                 )
@@ -848,8 +850,7 @@ impl Dashboard {
                                                 .justify_between()
                                                 .items_center()
                                                 .child(
-                                                    heading(level_text, 17.)
-                                                        .font_family("Consolas")
+                                                    metric(level_text, true)
                                                         .text_color(accent)
                                                         .when(compact, |level| {
                                                             level.line_height(px(22.))
@@ -874,7 +875,7 @@ impl Dashboard {
                                             ),
                                         ))
                                         .when_some(runtime, |card, runtime| {
-                                            card.child(caption(runtime, p))
+                                            card.child(numeric_caption(runtime, p))
                                         })
                                 }),
                         ),
@@ -907,7 +908,7 @@ impl Dashboard {
             .or_else(|| device.map(|d| d.name.as_str()));
         let Some(name) = name else {
             return panel(p)
-                .child(heading("Battery history", 25.))
+                .child(heading("Battery history", Heading::Page))
                 .child(caption("No battery history recorded yet.", p));
         };
         let reading = live.and_then(|live| live.reading);
@@ -942,7 +943,7 @@ impl Dashboard {
                     .items_center()
                     .when(compact, |title| title.flex_wrap())
                     .when(!compact, |title| title.flex_col().items_start())
-                    .child(heading(name.to_owned(), if compact { 22. } else { 26. }))
+                    .child(heading(name.to_owned(), if compact { Heading::CompactPage } else { Heading::Page }))
                     .child(caption(last_reading, p).id("last-reading").when_some(at, |label, at| {
                         label.tooltip(move |window, cx| Tooltip::new(platform::exact_date(at)).build(window, cx))
                     })),
@@ -977,16 +978,15 @@ impl Dashboard {
                             .min_w_0()
                             .when(i != 0, |metric| metric.pl_3().border_l_1().border_color(p.border))
                             .child(caption(label, p).text_color(kind.map_or(p.text, |kind| kind.legend_color(p))))
-                            .child(heading(value.unwrap_or_else(|| "—".into()), if compact { 17. } else { 21. })
+                            .child(metric(value.unwrap_or_else(|| "—".into()), compact)
                                 .id(("history-metric", i))
-                                .font_family("Consolas")
                                 .line_height(px(if compact { 22. } else { 28. }))
                                 .when(i != 0, |value| value.tooltip(move |window, cx| {
                                     let explanation = fit.map_or_else(|| "Battery percentage-point change per unit of time.".to_owned(),
                                         |fit| format!("{} · Rate measured from {} to {}.", fit.rate_label(), platform::summary_date(fit.start_at), platform::summary_date(fit.latest.t)));
                                     Tooltip::new(explanation).build(window, cx)
                                 })))
-                            .child(caption(detail.unwrap_or_else(|| " ".into()), p))
+                            .child(numeric_caption(detail.unwrap_or_else(|| " ".into()), p))
                     })),
             )
     }
@@ -1079,7 +1079,11 @@ impl Dashboard {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(heading("Battery trend", 17.).flex_1().min_w(px(110.)))
+            .child(
+                heading("Battery trend", Heading::Section)
+                    .flex_1()
+                    .min_w(px(110.)),
+            )
             .child(history_track(p).children(
                 [(1, "24h"), (7, "7d"), (30, "30d"), (u32::MAX, "All")].map(|(days, label)| {
                     history_segment(format!("days-{days}"), label, p, self.days == days).on_click(
@@ -1233,18 +1237,14 @@ impl Dashboard {
                         .cursor_pointer()
                         .bg(if current { p.raised } else { p.surface })
                         .hover(move |style| style.bg(p.raised))
-                        .child(table_row(
-                            [
-                                platform::date(point.t),
-                                device.name.clone(),
-                                percent(point.p),
-                                voltage(point.v),
-                                if point.c { "Yes".into() } else { "No".into() },
-                                "Online".into(),
-                            ]
-                            .into_iter()
-                            .map(|value| caption(value, p)),
-                        ))
+                        .child(table_row([
+                            numeric_caption(platform::date(point.t), p),
+                            caption(device.name.clone(), p),
+                            numeric_caption(percent(point.p), p),
+                            numeric_caption(voltage(point.v), p),
+                            caption(if point.c { "Yes" } else { "No" }, p),
+                            caption("Online", p),
+                        ]))
                         .on_click(move |_, _, cx| {
                             let _ = click.update(cx, |this, cx| {
                                 this.history.selected = Some((id.clone(), point));
@@ -1279,10 +1279,10 @@ impl Dashboard {
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
-                            .child(heading("Readings", 16.))
+                            .child(heading("Readings", Heading::Section))
                             .child(
                                 caption(format!("{count} rows"), controls)
-                                    .text_size(px(11.))
+                                    .text_size(typography::SMALL)
                                     .rounded_full()
                                     .bg(controls.canvas)
                                     .px_2()
@@ -1446,7 +1446,7 @@ impl Dashboard {
                                     } else {
                                         label.into()
                                     },
-                                    13.,
+                                    Heading::Label,
                                 ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if index < 5 {
@@ -1626,8 +1626,8 @@ fn charging_filter(p: Colors, active: bool, transition: Option<Instant>) -> Butt
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(typography::SMALL)
+                .font_weight(typography::LABEL_WEIGHT)
                 .child(
                     canvas(
                         |_, _, _| (),

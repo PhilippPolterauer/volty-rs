@@ -5,9 +5,8 @@ use std::{
 };
 
 use gpui::{
-    canvas, div, fill, font, point, prelude::*, px, quad, rgb, size, AppContext, Bounds,
-    ContentMask, Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun,
-    Window,
+    canvas, div, fill, point, prelude::*, px, quad, rgb, size, AppContext, Bounds, ContentMask,
+    Context, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Point, TextRun, Window,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -16,7 +15,7 @@ use crate::dashboard::{
     window::chart::{nearest, Forecast},
 };
 
-use super::super::UI_FONT_FAMILY;
+use super::super::typography;
 use super::{
     platform, series_color, ChartViewport, Colors, Dashboard, ForecastKind, Projection, Snapshot,
     TimeRange,
@@ -866,7 +865,7 @@ impl Plot {
             dot(window, label.anchor, 2.7, label.color);
             let origin = point(graph.right() + px(14.), label.row - px(8.));
             let mut runs = vec![plot_text_run(&label.text, label.color)];
-            let font_size = px(11.5);
+            let font_size = typography::CHART_LABEL;
             let text = window
                 .text_system()
                 .line_wrapper(runs[0].font.clone(), font_size)
@@ -1341,7 +1340,7 @@ fn text_at(
     let runs = [plot_text_run(&text, color)];
     let shaped = window
         .text_system()
-        .shape_line(text.into(), px(12.), &runs, None);
+        .shape_line(text.into(), typography::CHART_LABEL, &runs, None);
     let _ = shaped.paint(
         point(origin.x - shaped.width * alignment, origin.y),
         px(16.),
@@ -1353,10 +1352,7 @@ fn text_at(
 fn plot_text_run(text: &str, color: Hsla) -> TextRun {
     TextRun {
         len: text.len(),
-        font: gpui::Font {
-            weight: FontWeight::NORMAL,
-            ..font(UI_FONT_FAMILY)
-        },
+        font: typography::tabular_font(FontWeight::NORMAL),
         color,
         background_color: None,
         underline: None,

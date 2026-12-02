@@ -3,6 +3,7 @@ mod history;
 mod manage;
 mod physical_pixels;
 mod settings;
+mod typography;
 
 use std::{borrow::Cow, cell::RefCell, error::Error, rc::Rc, sync::Arc};
 
@@ -29,7 +30,7 @@ use super::{
     },
 };
 
-const UI_FONT_FAMILY: &str = "Verdana";
+use typography::{Heading, LABEL_WEIGHT};
 
 pub(super) struct Preview {
     pub(super) theme: AppTheme,
@@ -112,20 +113,18 @@ pub(super) fn open(
     let result = Rc::clone(&open_result);
     Application::new().run(move |cx| {
         gpui_component::init(cx);
-        if typography {
-            let fonts: [&[u8]; 3] = [
-                include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
-                include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
-                include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
-            ];
-            if let Err(error) = cx
-                .text_system()
-                .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
-            {
-                *result.borrow_mut() = Some(error);
-                cx.quit();
-                return;
-            }
+        let fonts: [&[u8]; 3] = [
+            include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+            include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+            include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+        ];
+        if let Err(error) = cx
+            .text_system()
+            .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
+        {
+            *result.borrow_mut() = Some(error);
+            cx.quit();
+            return;
         }
         let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
         let opened = cx.open_window(
@@ -428,7 +427,7 @@ impl Dashboard {
         );
         let palette = Colors::new(dark);
         let theme = Theme::global_mut(cx);
-        theme.font_family = UI_FONT_FAMILY.into();
+        theme.font_family = typography::FAMILY.into();
         theme.colors.primary = palette.accent;
         theme.colors.popover = palette.canvas;
         theme.colors.popover_foreground = palette.text;
@@ -487,8 +486,8 @@ impl Render for Dashboard {
             .size_full()
             .bg(palette.canvas)
             .text_color(palette.text)
-            .font_family(UI_FONT_FAMILY)
-            .text_size(px(13.));
+            .font_family(typography::FAMILY)
+            .text_size(typography::BODY);
         let scale = window.scale_factor();
         let header = div()
             .flex()
@@ -505,8 +504,8 @@ impl Render for Dashboard {
                     .gap_2()
                     .pl_2()
                     .pr_3()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(21.))
+                    .font_weight(Heading::TitleBar.weight())
+                    .text_size(Heading::TitleBar.size())
                     .child(img(self.brand.clone()).size(px(18.)))
                     .child("Volty"),
             )
@@ -544,8 +543,8 @@ impl Render for Dashboard {
                                             .group_hover("navigation-tab", |label| {
                                                 label.text_color(palette.text)
                                             })
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(typography::BODY)
+                                            .font_weight(LABEL_WEIGHT)
                                             .text_color(if active {
                                                 palette.text
                                             } else {
@@ -763,8 +762,8 @@ fn button(
         })
         .child(
             div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(typography::SMALL)
+                .font_weight(LABEL_WEIGHT)
                 .child(label.into()),
         )
 }
@@ -820,18 +819,29 @@ fn panel(p: Colors) -> Div {
         .rounded_lg()
 }
 
-fn heading(label: impl Into<gpui::SharedString>, size: f32) -> Div {
+fn heading(label: impl Into<gpui::SharedString>, role: Heading) -> Div {
     div()
-        .text_size(px(size))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(role.size())
+        .font_weight(role.weight())
         .child(label.into())
 }
 
 fn caption(label: impl Into<gpui::SharedString>, p: Colors) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(typography::CAPTION)
         .text_color(p.muted)
         .child(label.into())
+}
+
+fn numeric_caption(label: impl Into<gpui::SharedString>, p: Colors) -> Div {
+    caption(label, p).font(typography::tabular_font(FontWeight::NORMAL))
+}
+
+fn metric(value: impl Into<gpui::SharedString>, compact: bool) -> Div {
+    div()
+        .text_size(typography::metric_size(compact))
+        .font(typography::tabular_font(typography::EMPHASIS_WEIGHT))
+        .child(value.into())
 }
 
 fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Dashboard>) -> Div {
@@ -839,7 +849,7 @@ fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Das
             .child(panel(p).p_4()
                 .child(div().flex().items_center().gap_3()
                     .child(img(brand).size(px(40.)))
-                    .child(div().child(heading("Volty", 27.))
+                    .child(div().child(heading("Volty", Heading::Page))
                         .child(caption(concat!("Version ", env!("CARGO_PKG_VERSION")), p))))
                 .child("Volty monitors the battery level of supported devices from the Windows system tray.")
                 .child(div().flex().flex_wrap().gap_2()
@@ -901,8 +911,8 @@ fn typography(p: Colors) -> Div {
         ),
         (
             "F",
-            UI_FONT_FAMILY,
-            "Current · 12 px regular",
+            "Verdana",
+            "Previous · 12 px regular",
             12.,
             FontWeight::NORMAL,
             p.muted,
@@ -917,9 +927,9 @@ fn typography(p: Colors) -> Div {
         ),
         (
             "H",
-            "Inter",
-            "12 px regular",
-            12.,
+            typography::FAMILY,
+            "Current · 13 px regular",
+            f32::from(typography::CAPTION),
             FontWeight::NORMAL,
             p.muted,
         ),
@@ -935,7 +945,7 @@ fn typography(p: Colors) -> Div {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(heading("Typography comparison", 22.))
+                    .child(heading("Typography comparison", Heading::Page))
                     .children(variants.chunks(2).map(|row| {
                         div().flex().gap_3().children(row.iter().map(
                             |&(id, family, treatment, size, weight, color)| {
@@ -948,7 +958,10 @@ fn typography(p: Colors) -> Div {
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .child(heading(format!("{id} · {family}"), 14.))
+                                            .child(heading(
+                                                format!("{id} · {family}"),
+                                                Heading::Label,
+                                            ))
                                             .child(caption(treatment, p)),
                                     )
                                     .child(
@@ -962,9 +975,13 @@ fn typography(p: Colors) -> Div {
                                                     .flex()
                                                     .items_baseline()
                                                     .justify_between()
-                                                    .child(heading("Battery trend", 17.))
+                                                    .child(heading(
+                                                        "Battery trend",
+                                                        Heading::Section,
+                                                    ))
                                                     .child(
-                                                        heading("52%", 24.).text_color(p.accent),
+                                                        heading("52%", Heading::Page)
+                                                            .text_color(p.accent),
                                                     ),
                                             )
                                             .child(

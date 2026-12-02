@@ -1,12 +1,15 @@
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, Entity, FontWeight, Window};
+use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, Entity, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
 
-use super::{button, caption, heading, panel, snap_stroke_width, Action, Colors, Dashboard};
+use super::{
+    button, caption, heading, panel, snap_stroke_width, typography, Action, Colors, Dashboard,
+    Heading,
+};
 use crate::dashboard::{management::CleanupKind, window::platform};
 
 pub(super) struct State {
@@ -49,7 +52,7 @@ impl Dashboard {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return div()
                 .p_6()
-                .child(heading("Manage data", 27.))
+                .child(heading("Manage data", Heading::Page))
                 .child(caption("Loading history…", p));
         };
         let inventory = &snapshot.data.inventory;
@@ -125,7 +128,7 @@ impl Dashboard {
         };
         let rule_width = snap_stroke_width(px(1.), window.scale_factor());
         let devices = panel(p)
-            .child(heading("Devices", 18.))
+            .child(heading("Devices", Heading::Section))
             .child(
                 div()
                     .flex()
@@ -215,7 +218,7 @@ impl Dashboard {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(typography::LABEL_WEIGHT)
                                     .child(device.name.clone()),
                             )
                             .child(
@@ -277,8 +280,8 @@ impl Dashboard {
             let recording = device.history_recording_enabled;
             let preferences = self.manage.reset_preferences;
             panel(p)
-                .child(heading("Device details", 18.))
-                .child(heading(device.name.clone(), 16.))
+                .child(heading("Device details", Heading::Section))
+                .child(heading(device.name.clone(), Heading::Label))
                 .child(caption(identity.clone(), p))
                 .child(
                     div()
@@ -373,7 +376,8 @@ impl Dashboard {
                         ),
                 )
         });
-        let cleanup = panel(p).child(heading("History cleanup", 18.)).children(
+        let cleanup_title = heading("History cleanup", Heading::Section);
+        let cleanup = panel(p).child(cleanup_title).children(
             [
                 (
                     "Old readings",
@@ -443,7 +447,7 @@ impl Dashboard {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(heading("Diagnostic files", 18.))
+                            .child(heading("Diagnostic files", Heading::Section))
                             .when(!files.is_empty(), |header| {
                                 let files = files.clone();
                                 header.child(
@@ -520,10 +524,10 @@ impl Dashboard {
                     })
             }
             Some(Err(error)) => panel(p)
-                .child(heading("Diagnostic files", 18.))
+                .child(heading("Diagnostic files", Heading::Section))
                 .child(div().text_color(p.danger).child(error.clone())),
             None => panel(p)
-                .child(heading("Diagnostic files", 18.))
+                .child(heading("Diagnostic files", Heading::Section))
                 .child(caption("Loading files…", p)),
         };
         div().size_full().child(
@@ -540,7 +544,7 @@ impl Dashboard {
                     div()
                         .flex()
                         .flex_col()
-                        .child(heading("Manage data", 27.))
+                        .child(heading("Manage data", Heading::Page))
                         .child(caption(
                             format!(
                                 "{} recorded readings · {} devices",
@@ -586,7 +590,7 @@ impl Dashboard {
                 panel(p)
                     .w(px(460.))
                     .max_w_full()
-                    .child(heading(confirmation.title.clone(), 20.))
+                    .child(heading(confirmation.title.clone(), Heading::Dialog))
                     .child(confirmation.description.clone())
                     .when(!confirmation.impact.is_empty(), |view| {
                         view.child(

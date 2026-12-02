@@ -8,7 +8,7 @@ use gpui_component::{
     switch::Switch,
 };
 
-use super::{caption, heading, panel, AppTheme, Colors, Dashboard};
+use super::{caption, heading, metric, panel, typography, AppTheme, Colors, Dashboard, Heading};
 
 pub(super) struct State {
     samples: [Sample; 4],
@@ -124,10 +124,14 @@ impl State {
                                 .justify_between()
                                 .items_center()
                                 .gap_3()
-                                .child(div().child(heading("Buttons & cards", 23.)).child(caption(
-                                    "Try hover, press, and keyboard focus in each style.",
-                                    p,
-                                )))
+                                .child(
+                                    div()
+                                        .child(heading("Buttons & cards", Heading::Page))
+                                        .child(caption(
+                                            "Try hover, press, and keyboard focus in each style.",
+                                            p,
+                                        )),
+                                )
                                 .child(
                                     div()
                                         .flex()
@@ -217,7 +221,7 @@ impl Example {
             .bg(p.canvas)
             .child(
                 div()
-                    .child(heading(name, 16.))
+                    .child(heading(name, Heading::Section))
                     .child(caption(description, p)),
             )
             .child(
@@ -326,14 +330,14 @@ impl Example {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(heading(name, 12.).text_color(p.text))
+                    .child(heading(name, Heading::Label).text_color(p.text))
                     .child(
                         div()
                             .flex()
                             .justify_between()
                             .items_baseline()
                             .gap_1()
-                            .child(heading(format!("{value}%"), 18.).text_color(color))
+                            .child(metric(format!("{value}%"), true).text_color(color))
                             .child(
                                 caption(status, p)
                                     .when(headset, |label| label.text_color(amber(p))),
@@ -361,7 +365,7 @@ impl Example {
             .h(px(28.))
             .px_2();
         let text = div()
-            .text_size(px(12.))
+            .text_size(typography::SMALL)
             .text_color(if selected {
                 if choice == Choice::Charging {
                     accent
