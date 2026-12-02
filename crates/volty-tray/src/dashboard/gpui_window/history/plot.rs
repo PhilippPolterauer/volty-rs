@@ -96,8 +96,8 @@ impl Dashboard {
         let graph = if state.expanded {
             (height - 160.).max(360.)
         } else if viewport_size.width < px(800.) {
-            // Leave room above the plot for the stacked device cards and summary.
-            (height * 0.56 - 185.).clamp(113., (height * 0.37).max(113.))
+            // Give the plot the vertical space recovered above it in compact History.
+            (height * 0.56 - 185.).clamp(113., (height * 0.37).max(113.)) + 16.
         } else {
             (height * 0.37).clamp(175., 380.)
         };
@@ -745,11 +745,11 @@ impl Plot {
                 y(level),
                 p.muted.opacity(if level == low { 0.24 } else { 0.09 }),
             );
-            axis_text(
+            text_at(
                 format!("{level}%"),
                 point(graph.left() - px(9.), y(level) - px(8.)),
                 1.,
-                p.muted.opacity(if axis_level { 0.95 } else { 0.78 }),
+                p.muted.opacity(if axis_level { 0.95 } else { 0.90 }),
                 window,
                 cx,
             );
@@ -789,7 +789,7 @@ impl Plot {
                 graph.bottom() + px(4.),
                 p.muted.opacity(0.24),
             );
-            axis_text(
+            text_at(
                 label,
                 point(tick_x, graph.bottom() + px(6.)),
                 0.5,
@@ -1257,7 +1257,7 @@ fn series_opacity(has_focus: bool, focused: bool) -> f32 {
     if focused {
         1.
     } else if has_focus {
-        0.62
+        0.78
     } else {
         0.85
     }
@@ -1530,50 +1530,11 @@ fn text_at(
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
-    plot_text_at(
-        text,
-        origin,
-        alignment,
-        color,
-        typography::CHART_LABEL,
-        window,
-        cx,
-    );
-}
-
-fn axis_text(
-    text: String,
-    origin: Point<Pixels>,
-    alignment: f32,
-    color: Hsla,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    plot_text_at(
-        text,
-        origin,
-        alignment,
-        color,
-        typography::SMALL,
-        window,
-        cx,
-    );
-}
-
-fn plot_text_at(
-    text: String,
-    origin: Point<Pixels>,
-    alignment: f32,
-    color: Hsla,
-    font_size: Pixels,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
     let scale = window.scale_factor();
     let runs = [plot_text_run(&text, color)];
     let shaped = window
         .text_system()
-        .shape_line(text.into(), font_size, &runs, None);
+        .shape_line(text.into(), typography::CHART_LABEL, &runs, None);
     let _ = shaped.paint(
         point(
             snap_edge(origin.x - shaped.width * alignment, scale),

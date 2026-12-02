@@ -515,9 +515,7 @@ impl Dashboard {
             .flex_col()
             .gap(PAGE_PADDING)
             .p(PAGE_PADDING)
-            .when(compact, |content| {
-                content.px(SECTION_GAP).pt_2().gap(SECTION_GAP)
-            })
+            .when(compact, |content| content.px(SECTION_GAP).pt_1().gap_2())
             .child(self.summary(&snapshot, now, compact, p, cx))
             .when(!snapshot.data.devices.is_empty(), |div| {
                 div.child(self.trend(
@@ -994,7 +992,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .gap_3()
-            .when(compact, |summary| summary.gap_2())
+            .when(compact, |summary| summary.gap_1())
             .child(
                 div()
                     .flex()
@@ -1013,7 +1011,7 @@ impl Dashboard {
                     .flex_row()
                     .gap_0()
                     .px_0()
-                    .when(compact, |metrics| metrics.py_2())
+                    .when(compact, |metrics| metrics.py_1p5())
                     .children([
                         ("Time online", recorded.map(|i| human_duration(snapshot.charts[i].online_seconds)),
                             device.map(|d| {
