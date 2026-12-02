@@ -3,6 +3,7 @@ mod history;
 mod manage;
 mod physical_pixels;
 mod settings;
+mod tokens;
 mod typography;
 
 use std::{borrow::Cow, cell::RefCell, error::Error, rc::Rc, sync::Arc};
@@ -15,6 +16,10 @@ use gpui::{
 use gpui_component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
     Disableable, Root, Theme, ThemeMode,
+};
+use tokens::{
+    Colors, ACCENT_WIDTH, BORDER_WIDTH, CONTROL_RADIUS, PANEL_GAP, PANEL_PADDING, PANEL_RADIUS,
+    SECTION_GAP, SEGMENT_GAP, SEGMENT_INSET,
 };
 
 use crate::config::AppTheme;
@@ -495,7 +500,7 @@ impl Render for Dashboard {
             .items_center()
             .gap_1()
             .pl_2()
-            .border_b(snap_stroke_width(px(1.), scale))
+            .border_b(snap_stroke_width(BORDER_WIDTH, scale))
             .border_color(palette.border)
             .child(
                 div()
@@ -683,59 +688,6 @@ fn window_control(
         .child(glyph)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Colors {
-    canvas: Hsla,
-    surface: Hsla,
-    raised: Hsla,
-    border: Hsla,
-    text: Hsla,
-    muted: Hsla,
-    accent: Hsla,
-    danger: Hsla,
-    dark: bool,
-}
-
-impl Colors {
-    fn new(dark: bool) -> Self {
-        let color = |[r, g, b]: [u8; 3]| rgb(u32::from_be_bytes([0, r, g, b])).into();
-        let (canvas, surface, raised, border, text, muted, accent, danger) = if dark {
-            (
-                [22, 27, 36],
-                [30, 37, 48],
-                [37, 48, 60],
-                [48, 59, 72],
-                [237, 242, 248],
-                [192, 203, 215],
-                [73, 198, 228],
-                [0xFF, 0x99, 0xA4],
-            )
-        } else {
-            (
-                [0xF3; 3],
-                [0xFF; 3],
-                [0xF8; 3],
-                [0xD7; 3],
-                [0x1A; 3],
-                [68, 74, 81],
-                [0x00, 0x63, 0x95],
-                [0xA4, 0x26, 0x37],
-            )
-        };
-        Self {
-            canvas: color(canvas),
-            surface: color(surface),
-            raised: color(raised),
-            border: color(border),
-            text: color(text),
-            muted: color(muted),
-            accent: color(accent),
-            danger: color(danger),
-            dark,
-        }
-    }
-}
-
 fn button(
     id: impl Into<gpui::SharedString>,
     label: impl Into<gpui::SharedString>,
@@ -743,12 +695,9 @@ fn button(
     selected: bool,
     enabled: bool,
 ) -> Button {
-    Button::new(id.into())
-        .disabled(!enabled)
-        .px_3()
-        .h(px(32.))
-        .rounded_md()
-        .border_1()
+    let button = Button::new(id.into()).disabled(!enabled).px_3().h(px(32.));
+    gpui::Styled::rounded(button, CONTROL_RADIUS)
+        .border(BORDER_WIDTH)
         .border_color(if selected && enabled {
             p.accent
         } else {
@@ -773,11 +722,11 @@ fn segmented(p: Colors) -> Div {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_1()
-        .p_0p5()
-        .rounded_md()
+        .gap(SEGMENT_GAP)
+        .p(SEGMENT_INSET)
+        .rounded(CONTROL_RADIUS)
         .bg(p.canvas)
-        .border_1()
+        .border(BORDER_WIDTH)
         .border_color(p.border)
 }
 
@@ -802,7 +751,7 @@ fn left_accent(color: Hsla) -> Div {
         .left_0()
         .top_1()
         .bottom_1()
-        .w(px(3.))
+        .w(ACCENT_WIDTH)
         .rounded_full()
         .bg(color)
 }
@@ -811,12 +760,12 @@ fn panel(p: Colors) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
+        .gap(PANEL_GAP)
+        .p(PANEL_PADDING)
         .bg(p.surface)
-        .border_1()
-        .border_color(p.border.opacity(0.6))
-        .rounded_lg()
+        .border(BORDER_WIDTH)
+        .border_color(p.panel_border())
+        .rounded(PANEL_RADIUS)
 }
 
 fn heading(label: impl Into<gpui::SharedString>, role: Heading) -> Div {
@@ -845,7 +794,7 @@ fn metric(value: impl Into<gpui::SharedString>, compact: bool) -> Div {
 }
 
 fn about(p: Colors, brand: Arc<RenderImage>, license: bool, cx: &mut Context<Dashboard>) -> Div {
-    div().flex().flex_col().gap_3()
+    div().flex().flex_col().gap(SECTION_GAP)
             .child(panel(p).p_4()
                 .child(div().flex().items_center().gap_3()
                     .child(img(brand).size(px(40.)))

@@ -23,7 +23,9 @@ use gpui_component::{
 };
 
 use super::{
-    button, caption, heading, metric, numeric_caption, panel, physical_pixels::snap_edge,
+    button, caption, heading, metric, numeric_caption, panel,
+    physical_pixels::snap_edge,
+    tokens::{BORDER_WIDTH, SECTION_GAP},
     typography, Colors, Dashboard, Heading, HistoryPreview, Snapshot,
 };
 use crate::app::format_battery_eta;
@@ -509,7 +511,7 @@ impl Dashboard {
         let content = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(SECTION_GAP)
             .p_3()
             .when(compact, |content| content.pt_1().gap_2())
             .child(self.summary(&snapshot, now, compact, p, cx))
@@ -555,7 +557,7 @@ impl Dashboard {
                         .w(px(218.))
                         .h_full()
                         .flex_none()
-                        .border_r_1()
+                        .border_r(BORDER_WIDTH)
                         .border_color(p.border),
                 )
                 .child(
@@ -1264,7 +1266,7 @@ impl Dashboard {
         };
         let export_snapshot = Arc::clone(snapshot);
         let enabled = count > 0 && !self.history.exporting;
-        let controls = history_control_colors(p);
+        let controls = p.history_controls();
         panel(p)
             .child(
                 div()
@@ -1521,24 +1523,6 @@ fn chart_menu_item(label: &'static str, checked: Option<bool>, p: Colors) -> Pop
     })
 }
 
-fn history_control_colors(p: Colors) -> Colors {
-    if p.dark {
-        Colors {
-            canvas: rgb(0x13171e).into(),
-            border: rgb(0x262e3b).into(),
-            raised: rgb(0x283241).into(),
-            text: rgb(0xf1f5f9).into(),
-            muted: rgb(0x8b98a9).into(),
-            ..p
-        }
-    } else {
-        Colors {
-            raised: rgb(0xe3e8ee).into(),
-            ..p
-        }
-    }
-}
-
 const SELECTION_FADE: Duration = Duration::from_millis(140);
 
 fn selection_start() -> Option<Instant> {
@@ -1572,7 +1556,7 @@ fn selection_amount(selected: bool, start: Option<Instant>) -> f32 {
 }
 
 fn history_track(p: Colors) -> Div {
-    super::segmented(history_control_colors(p))
+    super::segmented(p.history_controls())
         .h(px(28.))
         .gap(px(2.))
         .p(px(2.))
@@ -1581,7 +1565,7 @@ fn history_track(p: Colors) -> Div {
 }
 
 fn history_segment(id: String, label: &'static str, p: Colors, selected: bool) -> Button {
-    let p = history_control_colors(p);
+    let p = p.history_controls();
     super::segment(id, label, p, selected, true)
         .selected(selected)
         .h(px(22.))
@@ -1595,7 +1579,7 @@ fn history_segment(id: String, label: &'static str, p: Colors, selected: bool) -
 }
 
 fn charging_filter(p: Colors, active: bool, transition: Option<Instant>) -> Button {
-    let controls = history_control_colors(p);
+    let controls = p.history_controls();
     let amber: Hsla = rgb(0xeab308).into();
     let text = if !active {
         controls.muted

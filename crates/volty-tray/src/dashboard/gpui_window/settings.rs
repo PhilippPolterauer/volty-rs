@@ -17,8 +17,9 @@ use crate::{
 };
 
 use super::{
-    button, caption, heading, panel, segment, segmented, snap_stroke_width, typography, Colors,
-    Dashboard, DashboardBackend, Heading, Page, SettingsPreview,
+    button, caption, heading, panel, segment, segmented, snap_stroke_width,
+    tokens::{ACCENT_WIDTH, BORDER_WIDTH, CONTROL_RADIUS, SECTION_GAP},
+    typography, Colors, Dashboard, DashboardBackend, Heading, Page, SettingsPreview,
 };
 use crate::dashboard::{
     management::SettingsData,
@@ -397,7 +398,7 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rule_width = snap_stroke_width(px(1.), window.scale_factor());
+        let rule_width = snap_stroke_width(BORDER_WIDTH, window.scale_factor());
         if self.settings.is_about() {
             let about = super::about(p, self.brand.clone(), self.show_font_license, cx);
             return div()
@@ -684,7 +685,7 @@ impl Dashboard {
         let section = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(SECTION_GAP)
             .when_some(model.config_error.as_ref(), |div, error| {
                 div.child(error_text(error.clone(), p))
             })
@@ -768,13 +769,13 @@ impl Dashboard {
                             .items_center()
                             .h(px(34.))
                             .pl(px(9.))
-                            .border_l(px(3.))
+                            .border_l(ACCENT_WIDTH)
                             .border_color(if active {
                                 p.accent
                             } else {
                                 gpui::transparent_black()
                             })
-                            .rounded_md()
+                            .rounded(CONTROL_RADIUS)
                             .cursor_pointer()
                             .bg(if active { p.raised } else { p.canvas })
                             .hover(move |style| style.bg(p.raised))

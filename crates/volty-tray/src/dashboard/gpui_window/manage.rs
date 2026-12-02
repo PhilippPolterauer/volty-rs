@@ -7,8 +7,9 @@ use gpui_component::{
 };
 
 use super::{
-    button, caption, heading, panel, snap_stroke_width, typography, Action, Colors, Dashboard,
-    Heading,
+    button, caption, heading, panel, snap_stroke_width,
+    tokens::{BORDER_WIDTH, SECTION_GAP},
+    typography, Action, Colors, Dashboard, Heading,
 };
 use crate::dashboard::{management::CleanupKind, window::platform};
 
@@ -126,7 +127,7 @@ impl Dashboard {
                     cx.notify();
                 }))
         };
-        let rule_width = snap_stroke_width(px(1.), window.scale_factor());
+        let rule_width = snap_stroke_width(BORDER_WIDTH, window.scale_factor());
         let devices = panel(p)
             .child(heading("Devices", Heading::Section))
             .child(
@@ -539,7 +540,7 @@ impl Dashboard {
                 .py_4()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap(SECTION_GAP)
                 .child(
                     div()
                         .flex()
