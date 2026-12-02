@@ -15,7 +15,10 @@ use crate::dashboard::{
     window::chart::{nearest, Forecast},
 };
 
-use super::super::typography;
+use super::super::{
+    physical_pixels::{snap_edge, snap_stroke_width},
+    typography,
+};
 use super::{
     platform, series_color, ChartViewport, Colors, Dashboard, ForecastKind, Projection, Snapshot,
     TimeRange,
@@ -370,6 +373,7 @@ struct Geometry {
     focused: Option<String>,
     range: TimeRange,
     graph: Bounds<Pixels>,
+    pixel_scale: f32,
     scale: (u8, u8),
     fit_levels: bool,
     projections: Vec<(usize, Projection)>,
@@ -380,8 +384,10 @@ struct Geometry {
 struct EndLabel {
     anchor: Point<Pixels>,
     row: Pixels,
-    text: String,
+    level: u8,
+    name: String,
     color: Hsla,
+    focused: bool,
 }
 
 fn space_labels(labels: &mut [EndLabel], top: Pixels, bottom: Pixels) {
@@ -453,6 +459,7 @@ impl Plot {
     fn geometry(
         &self,
         graph: Bounds<Pixels>,
+        pixel_scale: f32,
         x: impl Fn(i64) -> Pixels,
     ) -> std::cell::Ref<'_, Geometry> {
         let current = self.geometry.0.borrow();
@@ -462,6 +469,7 @@ impl Plot {
                 && cached.focused == self.focused
                 && cached.range == self.range
                 && cached.graph == graph
+                && cached.pixel_scale == pixel_scale
                 && cached.fit_levels == self.fit_levels
                 && cached.projections == self.projections
         }) {
@@ -502,17 +510,19 @@ impl Plot {
             .iter()
             .map(|&(i, _)| {
                 let device = &self.snapshot.data.devices[i];
-                let mut path = PathBuilder::stroke(trace_width(
-                    self.focused.as_deref() == Some(device.identity.as_str()),
-                ));
+                let focused = self.focused.as_deref() == Some(device.identity.as_str());
+                let width = snap_stroke_width(trace_width(focused), pixel_scale);
+                let trace_y =
+                    |level| stroke_center(battery_y(graph, scale, level), width, pixel_scale);
+                let mut path = PathBuilder::stroke(width);
                 let mut drawing = false;
                 for pair in self.samples(device, true).windows(2) {
                     let [a, b] = [pair[0], pair[1]];
                     if connection(device, a, b, self.cadence[i]) == Connection::Observed {
                         if !drawing {
-                            path.move_to(point(x(a.t), battery_y(graph, scale, a.p.unwrap())));
+                            path.move_to(point(x(a.t), trace_y(a.p.unwrap())));
                         }
-                        path.line_to(point(x(b.t), battery_y(graph, scale, b.p.unwrap())));
+                        path.line_to(point(x(b.t), trace_y(b.p.unwrap())));
                         drawing = true;
                     } else {
                         drawing = false;
@@ -531,25 +541,34 @@ impl Plot {
                     .iter()
                     .rev()
                     .find_map(|sample| Some((sample, sample.p?)))?;
+                let focused = self.focused.as_deref() == Some(device.identity.as_str());
+                let width = snap_stroke_width(trace_width(focused), pixel_scale);
                 Some(EndLabel {
-                    anchor: point(x(sample.t), battery_y(graph, scale, level)),
+                    anchor: point(
+                        x(sample.t),
+                        stroke_center(battery_y(graph, scale, level), width, pixel_scale),
+                    ),
                     row: px(0.),
-                    text: format!("{level}% · {}", device.name),
+                    level,
+                    name: device.name.clone(),
                     color,
+                    focused,
                 })
             })
             .collect();
-        let capacity = (f32::from(graph.size.height) / LABEL_HEIGHT)
-            .floor()
-            .max(1.) as usize;
+        let label_top = graph.top() + px(8.);
+        let label_bottom = graph.bottom() - px(8.);
+        let capacity = 1 + (f32::from(label_bottom - label_top) / LABEL_HEIGHT).floor() as usize;
+        labels.sort_by_key(|label| !label.focused);
         labels.truncate(capacity);
-        space_labels(&mut labels, graph.top() + px(8.), graph.bottom() - px(8.));
+        space_labels(&mut labels, label_top, label_bottom);
         *self.geometry.0.borrow_mut() = Some(Geometry {
             snapshot: Arc::clone(&self.snapshot),
             visible: self.visible.clone(),
             focused: self.focused.clone(),
             range: self.range,
             graph,
+            pixel_scale,
             scale,
             fit_levels: self.fit_levels,
             projections: self.projections.clone(),
@@ -567,7 +586,8 @@ impl Plot {
         cx: &mut gpui::App,
     ) {
         let x = |at| time_x(self.range, graph, at);
-        let geometry = self.geometry(graph, x);
+        let pixel_scale = window.scale_factor();
+        let geometry = self.geometry(graph, pixel_scale, x);
         let (low, high) = geometry.scale;
         let y = |level: u8| battery_y(graph, geometry.scale, level);
         let p = self.colors;
@@ -575,6 +595,7 @@ impl Plot {
         let focused = self.visible.iter().map(|&(i, _)| i).find(|&i| {
             self.focused.as_deref() == Some(self.snapshot.data.devices[i].identity.as_str())
         });
+        let has_focus = focused.is_some();
         let recorded_end = self.snapshot.data.generated_at;
         if !self.projections.is_empty() && recorded_end < self.range.end {
             let boundary = x(recorded_end).max(graph.left());
@@ -583,15 +604,15 @@ impl Plot {
                 graph,
                 boundary,
                 graph.right(),
-                p.raised.opacity(0.7),
+                p.muted.opacity(0.045),
             );
             if recorded_end > self.range.start {
-                span(
+                vertical_rule(
                     window,
-                    graph,
                     boundary,
-                    boundary + px(1.),
-                    p.muted.opacity(0.42),
+                    graph.top(),
+                    graph.bottom(),
+                    p.muted.opacity(0.21),
                 );
             }
             if graph.right() - boundary > px(95.) {
@@ -616,7 +637,7 @@ impl Plot {
                     graph,
                     x(session.start),
                     x(session.end),
-                    p.muted.opacity(0.045),
+                    p.muted.opacity(0.025),
                 );
             }
         }
@@ -629,13 +650,13 @@ impl Plot {
                     let left = x(start).max(graph.left());
                     let right = x(end).min(graph.right());
                     if Some(i) == focused {
-                        span(window, graph, left, right, charging_color.opacity(0.15));
+                        span(window, graph, left, right, charging_color.opacity(0.085));
                         span(
                             window,
                             graph,
                             left,
                             (left + px(2.)).min(right),
-                            charging_color,
+                            charging_color.opacity(0.65),
                         );
                     } else {
                         let rail = Bounds::new(
@@ -647,7 +668,7 @@ impl Plot {
                             rail,
                             left,
                             (right.max(left + px(2.))).min(graph.right()),
-                            color,
+                            color.opacity(0.65),
                         );
                     }
                 }
@@ -664,18 +685,19 @@ impl Plot {
                 || level == high
                 || (level % step == 0 && level - low >= 5 && high - level >= 5)
         }) {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(graph.left(), y(level)),
-                    size(graph.size.width, px(1.)),
-                ),
-                p.muted.opacity(0.14),
-            ));
-            text_at(
+            let axis_level = level == low || level == high;
+            horizontal_rule(
+                window,
+                graph.left(),
+                graph.right(),
+                y(level),
+                p.muted.opacity(if level == low { 0.24 } else { 0.09 }),
+            );
+            axis_text(
                 format!("{level}%"),
-                point(graph.left() - px(8.), y(level) - px(8.)),
+                point(graph.left() - px(9.), y(level) - px(8.)),
                 1.,
-                p.muted,
+                p.muted.opacity(if axis_level { 0.95 } else { 0.78 }),
                 window,
                 cx,
             );
@@ -691,18 +713,33 @@ impl Plot {
             ticks.iter().map(|(at, _)| *at).collect()
         };
         for at in guides {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(x(at), graph.top()),
-                    size(px(1.), graph.size.height + px(3.)),
-                ),
-                p.muted.opacity(0.16),
-            ));
+            vertical_rule(
+                window,
+                x(at),
+                graph.top(),
+                graph.bottom(),
+                p.muted.opacity(0.075),
+            );
         }
+        vertical_rule(
+            window,
+            graph.left(),
+            graph.top(),
+            graph.bottom(),
+            p.muted.opacity(0.24),
+        );
         for (at, label) in ticks {
-            text_at(
+            let tick_x = x(at);
+            vertical_rule(
+                window,
+                tick_x,
+                graph.bottom(),
+                graph.bottom() + px(4.),
+                p.muted.opacity(0.24),
+            );
+            axis_text(
                 label,
-                point(x(at), graph.bottom() + px(5.)),
+                point(tick_x, graph.bottom() + px(6.)),
                 0.5,
                 p.muted,
                 window,
@@ -715,7 +752,7 @@ impl Plot {
             .iter()
             .max()
             .copied()
-            .filter(|level| self.thresholds && focused.is_some() && (low..=high).contains(level))
+            .filter(|level| self.thresholds && has_focus && (low..=high).contains(level))
         {
             dashed_horizontal(
                 window,
@@ -766,7 +803,6 @@ impl Plot {
                     );
                 }
             }
-            let focus = self.focused.as_deref();
             if let Some(selection) = self.selection {
                 span(
                     window,
@@ -776,10 +812,17 @@ impl Plot {
                     p.accent.opacity(0.22),
                 );
             }
-            for (row, &(i, color)) in self.visible.iter().enumerate() {
+            let series = self.visible.iter().enumerate();
+            let ordered = series
+                .clone()
+                .filter(|&(_, &(i, _))| Some(i) != focused)
+                .chain(series.filter(|&(_, &(i, _))| Some(i) == focused));
+            for (row, &(i, color)) in ordered {
                 let device = &self.snapshot.data.devices[i];
-                let focused = Some(device.identity.as_str()) == focus;
-                let ink = color.opacity(if focused { 1. } else { 0.72 });
+                let focused = Some(i) == focused;
+                let opacity = series_opacity(has_focus, focused);
+                let ink = color.opacity(opacity);
+                let width = snap_stroke_width(trace_width(focused), pixel_scale);
                 let samples = self.samples(device, true);
                 if let Some(path) = &geometry.paths[row] {
                     window.paint_path(path.clone(), ink);
@@ -805,7 +848,8 @@ impl Plot {
                     .filter(|point| if point.c { focused } else { self.markers })
                 {
                     if let Some(level) = sample.p {
-                        let center = point(x(sample.t), y(level));
+                        let center =
+                            point(x(sample.t), stroke_center(y(level), width, pixel_scale));
                         if last_marker.is_none_or(|last| {
                             center.x - last.x >= px(5.)
                                 || (sample.c && (center.y - last.y).abs() >= px(6.))
@@ -824,7 +868,7 @@ impl Plot {
                     let start = point(x(projection.start_at), y(projection.level));
                     let end = point(x(projection.end_at), y(projection.target));
                     let color = if projection.kind == ForecastKind::Charging {
-                        super::charging_color(p)
+                        charging_color.opacity(opacity)
                     } else {
                         ink
                     };
@@ -845,36 +889,50 @@ impl Plot {
                     } else {
                         color
                     };
+                    let ink = ink.opacity(series_opacity(has_focus, Some(i) == focused));
                     dot(window, end, 3.6, ink);
                     dot(window, end, 1.8, p.canvas);
                 }
             }
         }
         for label in &geometry.labels {
-            let elbow = point(graph.right() + px(4.), label.anchor.y);
-            let line_end = point(graph.right() + px(10.), label.row);
-            let mut leader = PathBuilder::stroke(px(1.));
+            let ink = label
+                .color
+                .opacity(series_opacity(has_focus, label.focused));
             if graph.right() - label.anchor.x <= px(24.) {
-                leader.move_to(label.anchor);
-                leader.line_to(elbow);
-                leader.line_to(line_end);
+                let one_pixel = px(1. / pixel_scale);
+                let center_y = stroke_center(label.anchor.y, one_pixel, pixel_scale);
+                let elbow_x = graph.right() + px(4.);
+                let mut leader = PathBuilder::stroke(one_pixel);
+                leader.move_to(point(label.anchor.x, center_y));
+                leader.line_to(point(elbow_x, center_y));
+                let row_y = stroke_center(label.row, one_pixel, pixel_scale);
+                leader.line_to(point(graph.right() + px(10.), row_y));
                 if let Ok(path) = leader.build() {
-                    window.paint_path(path, label.color.opacity(0.45));
+                    window.paint_path(path, ink.opacity(0.42));
                 }
             }
-            dot(window, label.anchor, 2.7, label.color);
-            let origin = point(graph.right() + px(14.), label.row - px(8.));
-            let mut runs = vec![plot_text_run(&label.text, label.color)];
+            dot(
+                window,
+                label.anchor,
+                if label.focused { 3. } else { 2.3 },
+                ink,
+            );
+            let origin = point(
+                snap_edge(graph.right() + px(14.), pixel_scale),
+                snap_edge(label.row - px(8.), pixel_scale),
+            );
+            let value = format!("{}% · ", label.level);
+            let text = format!("{value}{}", label.name);
+            let mut value_run = plot_text_run(&value, ink);
+            value_run.font.weight = FontWeight::SEMIBOLD;
+            let name_run = plot_text_run(&label.name, if label.focused { p.text } else { p.muted });
+            let mut runs = vec![value_run, name_run];
             let font_size = typography::CHART_LABEL;
             let text = window
                 .text_system()
-                .line_wrapper(runs[0].font.clone(), font_size)
-                .truncate_line(
-                    label.text.clone().into(),
-                    px(RIGHT_INSET - 14.),
-                    "…",
-                    &mut runs,
-                );
+                .line_wrapper(runs[1].font.clone(), font_size)
+                .truncate_line(text.into(), px(RIGHT_INSET - 22.), "…", &mut runs);
             let shaped = window
                 .text_system()
                 .shape_line(text, font_size, &runs, None);
@@ -884,13 +942,13 @@ impl Plot {
         let offline_color = rgb(if p.dark { 0x536579 } else { 0x8a98a7 }).into();
         let online_color = rgb(if p.dark { 0xb5c4d2 } else { 0x526576 }).into();
         if !self.visible.is_empty() {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(area.left(), activity_y - px(9.)),
-                    size(area.size.width, px(1.)),
-                ),
+            horizontal_rule(
+                window,
+                area.left(),
+                area.right(),
+                activity_y - px(9.),
                 p.border,
-            ));
+            );
 
             text_at(
                 "Device activity".into(),
@@ -981,7 +1039,7 @@ impl Plot {
             return;
         };
         let x = |at| time_x(self.range, graph, at);
-        let geometry = self.geometry(graph, x);
+        let geometry = self.geometry(graph, window.scale_factor(), x);
         let y = |level| battery_y(graph, geometry.scale, level);
         let p = self.colors;
         let activity_y = graph.bottom() + px(38.);
@@ -1025,19 +1083,13 @@ impl Plot {
             }
         }
         {
-            let cursor_x = x(at);
+            let cursor_x = x(at) - px(0.5 / window.scale_factor());
             let bottom = if self.visible.is_empty() {
                 graph.bottom()
             } else {
                 activity_y + px(22. + self.visible.len() as f32 * 21.)
             };
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(cursor_x, graph.top()),
-                    size(px(1.), bottom - graph.top()),
-                ),
-                p.text.opacity(0.42),
-            ));
+            vertical_rule(window, cursor_x, graph.top(), bottom, p.text.opacity(0.42));
             let width = px(355.).min(graph.size.width);
             let left = graph.right() - width;
             let top = graph.top() + px(READINGS_INSET);
@@ -1141,7 +1193,17 @@ impl Plot {
 }
 
 pub(super) fn trace_width(focused: bool) -> Pixels {
-    px(if focused { 2.3 } else { 1.6 })
+    px(if focused { 2.25 } else { 1.25 })
+}
+
+fn series_opacity(has_focus: bool, focused: bool) -> f32 {
+    if focused {
+        1.
+    } else if has_focus {
+        0.62
+    } else {
+        0.85
+    }
 }
 
 pub(super) fn sampling_cadence(points: &[DashboardPoint]) -> Option<i64> {
@@ -1261,13 +1323,42 @@ fn span(window: &mut Window, rect: Bounds<Pixels>, start: Pixels, end: Pixels, c
     }
 }
 
+fn stroke_center(y: Pixels, width: Pixels, scale: f32) -> Pixels {
+    let half_width = width / 2.;
+    snap_edge(y - half_width, scale) + half_width
+}
+
+fn horizontal_rule(window: &mut Window, start: Pixels, end: Pixels, y: Pixels, color: Hsla) {
+    let scale = window.scale_factor();
+    let start = snap_edge(start, scale);
+    let end = snap_edge(end, scale);
+    window.paint_quad(fill(
+        Bounds::new(
+            point(start, snap_edge(y, scale)),
+            size(end - start, px(1. / scale)),
+        ),
+        color,
+    ));
+}
+
+fn vertical_rule(window: &mut Window, x: Pixels, start: Pixels, end: Pixels, color: Hsla) {
+    let scale = window.scale_factor();
+    let start = snap_edge(start, scale);
+    let end = snap_edge(end, scale);
+    window.paint_quad(fill(
+        Bounds::new(
+            point(snap_edge(x, scale), start),
+            size(px(1. / scale), end - start),
+        ),
+        color,
+    ));
+}
+
 fn dashed_horizontal(window: &mut Window, start: Pixels, end: Pixels, y: Pixels, color: Hsla) {
+    let y = y - px(0.5 / window.scale_factor());
     let mut x = start;
     while x < end {
-        window.paint_quad(fill(
-            Bounds::new(point(x, y), size((end - x).min(px(3.)), px(1.))),
-            color,
-        ));
+        horizontal_rule(window, x, (x + px(3.)).min(end), y, color);
         x += px(8.);
     }
 }
@@ -1317,7 +1408,7 @@ fn dashed_line(
     let start = start + delta * from;
     let delta = delta * (to - from);
     let length = f32::from(delta.x).hypot(f32::from(delta.y));
-    let mut path = PathBuilder::stroke(px(1.2));
+    let mut path = PathBuilder::stroke(snap_stroke_width(px(1.2), window.scale_factor()));
     let mut distance = 0.;
     while distance < length {
         path.move_to(start + delta * (distance / length));
@@ -1337,12 +1428,55 @@ fn text_at(
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
+    plot_text_at(
+        text,
+        origin,
+        alignment,
+        color,
+        typography::CHART_LABEL,
+        window,
+        cx,
+    );
+}
+
+fn axis_text(
+    text: String,
+    origin: Point<Pixels>,
+    alignment: f32,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    plot_text_at(
+        text,
+        origin,
+        alignment,
+        color,
+        typography::SMALL,
+        window,
+        cx,
+    );
+}
+
+fn plot_text_at(
+    text: String,
+    origin: Point<Pixels>,
+    alignment: f32,
+    color: Hsla,
+    font_size: Pixels,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let scale = window.scale_factor();
     let runs = [plot_text_run(&text, color)];
     let shaped = window
         .text_system()
-        .shape_line(text.into(), typography::CHART_LABEL, &runs, None);
+        .shape_line(text.into(), font_size, &runs, None);
     let _ = shaped.paint(
-        point(origin.x - shaped.width * alignment, origin.y),
+        point(
+            snap_edge(origin.x - shaped.width * alignment, scale),
+            snap_edge(origin.y, scale),
+        ),
         px(16.),
         window,
         cx,
@@ -1374,11 +1508,31 @@ mod tests {
             let mut labels = anchors.map(|y| EndLabel {
                 anchor: point(px(0.), px(y)),
                 row: px(0.),
-                text: String::new(),
+                level: 0,
+                name: String::new(),
                 color: rgb(0).into(),
+                focused: false,
             });
             space_labels(&mut labels, px(8.), px(92.));
             assert_eq!(labels.map(|label| label.row), expected.map(px));
+        }
+    }
+
+    #[test]
+    fn trace_edges_align_at_fractional_scaling() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let normal = snap_stroke_width(trace_width(false), scale);
+            let focused = snap_stroke_width(trace_width(true), scale);
+            assert!(focused > normal);
+            for width in [normal, focused] {
+                let y = px(17.3);
+                let center = stroke_center(y, width, scale);
+                assert!(f32::from(center - y).abs() * scale <= 0.5001);
+                for edge in [center - width / 2., center + width / 2.] {
+                    let physical = f32::from(edge) * scale;
+                    assert!((physical - physical.round()).abs() < 0.0001);
+                }
+            }
         }
     }
 
