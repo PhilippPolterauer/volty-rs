@@ -900,10 +900,7 @@ impl Plot {
                     }
                 }
                 let mut last_marker = None::<Point<Pixels>>;
-                for sample in samples
-                    .iter()
-                    .filter(|point| if point.c { focused } else { self.markers })
-                {
+                for sample in samples.iter().filter(|_| self.markers) {
                     if let Some(level) = sample.p {
                         let center =
                             point(x(sample.t), stroke_center(y(level), width, pixel_scale));
@@ -1321,8 +1318,7 @@ fn connection(
     cadence: Option<i64>,
 ) -> Connection {
     let delta = b.t.saturating_sub(a.t);
-    if a.c
-        || b.c
+    if a.c != b.c
         || a.p.is_none()
         || b.p.is_none()
         || delta > OFFLINE_AFTER_SECONDS
@@ -1450,33 +1446,36 @@ fn smooth_monotone_segment(path: &mut PathBuilder, points: &[Point<Pixels>]) {
     if points.len() < 2 {
         return;
     }
-    let mut slopes = Vec::with_capacity(points.len().saturating_sub(1));
-    for pair in points.windows(2) {
-        let [a, b] = [pair[0], pair[1]];
-        let dx = f32::from(b.x - a.x);
-        if dx > 0. {
-            slopes.push(f32::from(b.y - a.y) / dx);
-        } else {
-            slopes.push(0.);
+    let segments: Vec<_> = points
+        .windows(2)
+        .map(|pair| {
+            let dx = f32::from(pair[1].x - pair[0].x);
+            let slope = if dx > 0. {
+                f32::from(pair[1].y - pair[0].y) / dx
+            } else {
+                0.
+            };
+            (dx, slope)
+        })
+        .collect();
+    let mut tangents = vec![0.; points.len()];
+    tangents[0] = segments[0].1;
+    for (index, pair) in segments.windows(2).enumerate() {
+        let [(left_width, left_slope), (right_width, right_slope)] = [pair[0], pair[1]];
+        if left_slope != 0. && right_slope != 0. && left_slope.signum() == right_slope.signum() {
+            // Fritsch–Butland's weighted harmonic mean accounts for unequal sample spacing.
+            let left_weight = 2. * right_width + left_width;
+            let right_weight = right_width + 2. * left_width;
+            tangents[index + 1] = (left_weight + right_weight)
+                / (left_weight / left_slope + right_weight / right_slope);
         }
     }
-    let mut tangents = vec![0.; points.len()];
-    tangents[0] = slopes[0];
-    for index in 1..points.len() - 1 {
-        let left = slopes[index - 1];
-        let right = slopes[index];
-        tangents[index] = if left == 0. || right == 0. || left.signum() != right.signum() {
-            0.
-        } else {
-            2. * left * right / (left + right)
-        };
-    }
-    tangents[points.len() - 1] = slopes[slopes.len() - 1];
+    tangents[points.len() - 1] = segments[segments.len() - 1].1;
 
-    for index in 0..slopes.len() {
+    for (index, &(width, _)) in segments.iter().enumerate() {
         let a = points[index];
         let b = points[index + 1];
-        let dx = f32::from(b.x - a.x) / 3.;
+        let dx = width / 3.;
         path.cubic_bezier_to(
             b,
             point(
@@ -1678,6 +1677,23 @@ mod tests {
             ) == Connection::None
         );
         assert!(connection(&device, c, device.points[5], cadence) == Connection::None);
+    }
+
+    #[test]
+    fn charging_readings_connect_within_an_online_run() {
+        let device = device();
+        let charging = |t, level| DashboardPoint {
+            c: true,
+            ..sample(t, Some(level))
+        };
+        let a = charging(60, 30);
+        let b = charging(120, 35);
+        assert!(connection(&device, a, b, Some(60)) == Connection::Observed);
+        assert!(connection(&device, b, sample(180, Some(36)), Some(60)) == Connection::None);
+        assert!(connection(&device, b, charging(300, 50), Some(60)) == Connection::ShortGap);
+        assert!(
+            connection(&device, charging(840, 68), charging(900, 70), Some(60)) == Connection::None
+        );
     }
 
     #[test]
