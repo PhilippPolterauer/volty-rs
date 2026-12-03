@@ -956,25 +956,37 @@ impl Plot {
             let ink = label
                 .color
                 .opacity(series_opacity(has_focus, label.focused));
+            let radius = if label.focused { 4.5 } else { 3.5 };
+            let halo = radius + 1.5;
+            // Inset the marker's footprint only. Its data coordinate and the trace stay aligned.
+            let inset = px(halo)
+                .min(graph.size.width / 2.)
+                .min(graph.size.height / 2.);
+            let center = point(
+                label
+                    .anchor
+                    .x
+                    .clamp(graph.left() + inset, graph.right() - inset),
+                label
+                    .anchor
+                    .y
+                    .clamp(graph.top() + inset, graph.bottom() - inset),
+            );
             if graph.right() - label.anchor.x <= px(24.) {
                 let one_pixel = px(1. / pixel_scale);
-                let center_y = stroke_center(label.anchor.y, one_pixel, pixel_scale);
+                let center_y = stroke_center(center.y, one_pixel, pixel_scale);
                 let elbow_x = graph.right() + px(4.);
                 let mut leader = PathBuilder::stroke(one_pixel);
-                leader.move_to(point(label.anchor.x, center_y));
+                leader.move_to(point(center.x, center_y));
                 leader.line_to(point(elbow_x, center_y));
                 let row_y = stroke_center(label.row, one_pixel, pixel_scale);
                 leader.line_to(point(graph.right() + px(10.), row_y));
                 if let Ok(path) = leader.build() {
-                    window.paint_path(path, ink.opacity(0.42));
+                    window.paint_path(path, ink.opacity(0.70));
                 }
             }
-            dot(
-                window,
-                label.anchor,
-                if label.focused { 3. } else { 2.3 },
-                ink,
-            );
+            dot(window, center, halo, p.surface);
+            dot(window, center, radius, label.color);
             let origin = point(
                 snap_edge(graph.right() + px(14.), pixel_scale),
                 snap_edge(label.row - px(8.), pixel_scale),
