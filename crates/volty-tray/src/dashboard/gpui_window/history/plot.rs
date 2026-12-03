@@ -689,7 +689,7 @@ impl Plot {
                     graph,
                     x(session.start),
                     x(session.end),
-                    p.muted.opacity(0.025),
+                    p.muted.opacity(0.015),
                 );
             }
         }
@@ -702,7 +702,7 @@ impl Plot {
                     let left = x(start).max(graph.left());
                     let right = x(end).min(graph.right());
                     if Some(i) == focused {
-                        span(window, graph, left, right, charging_color.opacity(0.085));
+                        span(window, graph, left, right, charging_color.opacity(0.055));
                         span(
                             window,
                             graph,
@@ -878,7 +878,7 @@ impl Plot {
                 let samples = self.samples(device, true);
                 if focused {
                     if let Some(path) = &geometry.fills[row] {
-                        window.paint_path(path.clone(), ink.opacity(0.07));
+                        window.paint_path(path.clone(), ink.opacity(0.045));
                     }
                 }
                 if let Some(path) = &geometry.paths[row] {
@@ -1069,7 +1069,9 @@ impl Plot {
             window.paint_quad(fill(track, p.canvas));
             for session in &device.sessions {
                 let fill = if session.online {
-                    online_color
+                    p.surface
+                        .blend(online_color.opacity(0.72))
+                        .blend(color.opacity(0.18))
                 } else {
                     offline_color
                 };

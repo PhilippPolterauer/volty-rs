@@ -60,7 +60,7 @@ pub(super) struct State {
     interval_readings: bool,
     forecast_enabled: bool,
     hide_markers: bool,
-    show_devices_in_short_window: bool,
+    show_compact_devices: bool,
     cadence: Vec<Option<i64>>,
     hide_charging: bool,
     hide_thresholds: bool,
@@ -583,8 +583,7 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let short = compact && window.viewport_size().height < px(510.);
-        let show_devices = !short || self.history.show_devices_in_short_window;
+        let show_devices = !compact || self.history.show_compact_devices;
         let live = self.live.as_deref().unwrap_or_default();
         let devices = &snapshot.data.devices;
         let all = &snapshot.data.inventory;
@@ -635,12 +634,14 @@ impl Dashboard {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .when(!short, |header| {
+                    .gap_2()
+                    .when(!compact, |header| {
                         header.child(heading("Devices", Heading::Section))
                     })
-                    .when(short, |header| {
+                    .when(compact, |header| {
                         header.child(
-                            button("toggle-short-window-devices", "Devices", p, false, true, cx)
+                            button("toggle-compact-devices", "Devices", p, false, true, cx)
+                                .flex_none()
                                 .child(icon(
                                     if show_devices {
                                         IconName::ChevronDown
@@ -650,13 +651,70 @@ impl Dashboard {
                                     p.text,
                                 ))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.history.show_devices_in_short_window =
-                                        !this.history.show_devices_in_short_window;
+                                    this.history.show_compact_devices =
+                                        !this.history.show_compact_devices;
                                     cx.notify();
                                 })),
                         )
                     })
-                    .child(caption(format!("{visible} visible"), p)),
+                    .when(compact && !show_devices, |header| {
+                        header.child(
+                            div()
+                                .id("quick-devices")
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_x_scroll()
+                                .flex()
+                                .gap_1()
+                                .children(items.iter().map(|&(id, name)| {
+                                    let active = self.history.focused.as_deref() == Some(id);
+                                    let accent = series_color(self.history.color_slot(id), p.dark);
+                                    let focus = id.to_owned();
+                                    Button::new(gpui::SharedString::from(format!("quick-{id}")))
+                                        .custom(button_style(
+                                            p,
+                                            cx,
+                                            if active {
+                                                p.surface.blend(accent.opacity(0.12))
+                                            } else {
+                                                p.canvas
+                                            },
+                                            if active {
+                                                accent.opacity(0.7)
+                                            } else {
+                                                p.panel_border()
+                                            },
+                                            if active { p.text } else { p.muted },
+                                        ))
+                                        .focus(move |style| style.border_color(p.accent))
+                                        .h(px(32.))
+                                        .max_w(px(154.))
+                                        .flex_none()
+                                        .px_2()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .size(px(5.))
+                                                .rounded_full()
+                                                .bg(accent),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(typography::BODY)
+                                                .child(name.to_owned()),
+                                        )
+                                        .tooltip(name.to_owned())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.focus_history_device(&focus, cx);
+                                        }))
+                                })),
+                        )
+                    })
+                    .when(!compact || show_devices, |header| {
+                        header.child(caption(format!("{visible} visible"), p))
+                    }),
             )
             .when(show_devices && count > 8, |view| {
                 view.children(self.history.query.as_ref().map(Input::new))
@@ -831,15 +889,7 @@ impl Dashboard {
                                             card.bg(fill.blend(p.text.opacity(0.045)))
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.history.focused.as_deref()
-                                                != Some(focus.as_str())
-                                            {
-                                                let previous =
-                                                    this.history.focused.replace(focus.clone());
-                                                this.history.focus_changed = selection_start()
-                                                    .map(|start| (previous, start));
-                                                cx.notify();
-                                            }
+                                            this.focus_history_device(&focus, cx);
                                         }))
                                         .when(tint > 0., |card| {
                                             card.child(
@@ -940,6 +990,14 @@ impl Dashboard {
             })
     }
 
+    fn focus_history_device(&mut self, identity: &str, cx: &mut Context<Self>) {
+        if self.history.focused.as_deref() != Some(identity) {
+            let previous = self.history.focused.replace(identity.to_owned());
+            self.history.focus_changed = selection_start().map(|start| (previous, start));
+            cx.notify();
+        }
+    }
+
     fn summary(
         &self,
         snapshot: &Snapshot,
@@ -963,7 +1021,7 @@ impl Dashboard {
         let name = live
             .map(|d| d.name.as_str())
             .or_else(|| device.map(|d| d.name.as_str()));
-        let Some(name) = name else {
+        let Some((identity, name)) = focused.zip(name) else {
             return panel(p)
                 .child(heading("Battery history", Heading::Page))
                 .child(caption("No battery history recorded yet.", p));
@@ -974,6 +1032,29 @@ impl Dashboard {
             |r| r.charging,
         );
         let [current, cycle] = self.device_forecasts(snapshot, recorded, reading, charging, now);
+        let runtime = current
+            .filter(|projection| projection.kind != ForecastKind::RecentDischarge)
+            .or(cycle.filter(|_| !charging))
+            .or(current);
+        let level = reading
+            .and_then(|reading| reading.level.value())
+            .or_else(|| device.and_then(|device| device.latest_percent));
+        let level_text = match reading.map(|reading| reading.level) {
+            Some(LiveLevel::Estimated(level)) => format!("≈{level}%"),
+            _ => percent(level),
+        };
+        let accent = series_color(self.history.color_slot(identity), p.dark);
+        let status = if charging {
+            "Charging"
+        } else if reading.is_some() {
+            "Online"
+        } else if device.is_some_and(|device| device.online) {
+            "Recently seen"
+        } else if live.is_some() {
+            "Detected"
+        } else {
+            "Offline"
+        };
         let at = device.map(|device| device.last_at);
         let last_reading = at.map_or_else(
             || "No recorded history".into(),
@@ -988,30 +1069,80 @@ impl Dashboard {
                 format!("Last reading {relative}")
             },
         );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when(compact, |summary| summary.gap_1())
+        panel(p)
+            .bg(p.surface.blend(accent.opacity(if p.dark { 0.045 } else { 0.035 })))
+            .gap_2()
+            .when(compact, |summary| summary.py_1().gap_1())
             .child(
                 div()
                     .flex()
-                    .gap_x_3()
-                    .gap_y_1()
                     .items_center()
-                    .when(compact, |title| title.flex_wrap())
-                    .when(!compact, |title| title.flex_col().items_start())
-                    .child(heading(name.to_owned(), if compact { Heading::CompactPage } else { Heading::Page }))
-                    .child(caption(last_reading, p).id("last-reading").when_some(at, |label, at| {
-                        label.tooltip(move |window, cx| Tooltip::new(platform::exact_date(at)).build(window, cx))
-                    })),
+                    .gap_3()
+                    .child(battery_gauge(level, level_text, accent, p, compact))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .children(device_icon(identity, name, p.dark).map(|icon| {
+                                        img(icon).size(px(16.)).flex_none()
+                                    }))
+                                    .child(
+                                        heading(name.to_owned(), Heading::CompactPage)
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(caption(status, p).text_color(if charging {
+                                        charging_color(p)
+                                    } else {
+                                        p.text
+                                    }))
+                                    .child(
+                                        caption(last_reading, p)
+                                            .id("last-reading")
+                                            .truncate()
+                                            .when_some(at, |label, at| {
+                                                label.tooltip(move |window, cx| {
+                                                    Tooltip::new(platform::exact_date(at))
+                                                        .build(window, cx)
+                                                })
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when_some(runtime, |row, projection| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_right()
+                                .child(caption(
+                                    if charging { "Time to full" } else { "Time remaining" },
+                                    p,
+                                ))
+                                .child(
+                                    metric(format_battery_eta(projection.remaining(now)), false)
+                                        .text_size(px(26.))
+                                        .line_height(px(29.)),
+                                ),
+                        )
+                    }),
             )
             .child(
-                panel(p)
-                    .flex_row()
-                    .gap_0()
-                    .px_0()
-                    .when(compact, |metrics| metrics.py_1p5())
+                div()
+                    .flex()
+                    .border_t(BORDER_WIDTH)
+                    .border_color(p.panel_border())
+                    .pt_2()
+                    .when(compact, |metrics| metrics.pt_1())
                     .children([
                         ("Time online", recorded.map(|i| human_duration(snapshot.charts[i].online_seconds)),
                             device.map(|d| {
@@ -1026,6 +1157,7 @@ impl Dashboard {
                             cycle.map(|p| p.kind)),
                     ].into_iter().enumerate().map(|(i, (label, value, detail, kind))| {
                         let fit = kind.and_then(|kind| recorded.and_then(|i| kind.fit(snapshot, i)));
+                        let compact_detail = if compact { detail.clone() } else { None };
                         div()
                             .id(("history-stat", i))
                             .when(fit.is_some(), |card| card.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1034,18 +1166,25 @@ impl Dashboard {
                             })))
                             .flex_1()
                             .min_w_0()
-                            .px_3()
-                            .when(i != 0, |metric| metric.border_l(BORDER_WIDTH).border_color(p.border))
+                            .pr_2()
+                            .when(i != 0, |metric| metric.pl_3().border_l(BORDER_WIDTH).border_color(p.panel_border()))
                             .child(caption(label, p).text_color(kind.map_or(p.text, |kind| kind.legend_color(p))))
-                            .child(metric(value.unwrap_or_else(|| "—".into()), compact)
+                            .child(metric(value.unwrap_or_else(|| "—".into()), true)
                                 .id(("history-metric", i))
-                                .line_height(px(if compact { 22. } else { 28. }))
-                                .when(i != 0, |value| value.tooltip(move |window, cx| {
+                                .line_height(px(21.))
+                                .when(i != 0 || compact_detail.is_some(), |value| value.tooltip(move |window, cx| {
                                     let explanation = fit.map_or_else(|| "Battery percentage-point change per unit of time.".to_owned(),
                                         |fit| format!("{} · Rate measured from {} to {}.", fit.rate_label(), platform::summary_date(fit.start_at), platform::summary_date(fit.latest.t)));
-                                    Tooltip::new(explanation).build(window, cx)
+                                    let tooltip = match (i, compact_detail.as_deref()) {
+                                        (0, Some(detail)) => detail.to_owned(),
+                                        (_, Some(detail)) => format!("{detail}\n{explanation}"),
+                                        _ => explanation,
+                                    };
+                                    Tooltip::new(tooltip).build(window, cx)
                                 })))
-                            .child(numeric_caption(detail.unwrap_or_else(|| " ".into()), p))
+                            .when(!compact, |stat| {
+                                stat.child(numeric_caption(detail.unwrap_or_else(|| " ".into()), p))
+                            })
                     })),
             )
     }
@@ -1342,6 +1481,7 @@ impl Dashboard {
         let controls = p.history_controls();
         panel(p)
             .gap_0()
+            .when(self.history.collapsed, |panel| panel.py_1())
             .child(
                 div()
                     .flex()
@@ -1358,63 +1498,73 @@ impl Dashboard {
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
-                            .child(heading("Readings", Heading::Section))
+                            .child(heading(
+                                "Readings",
+                                if self.history.collapsed {
+                                    Heading::Label
+                                } else {
+                                    Heading::Section
+                                },
+                            ))
                             .child(
                                 caption(format!("{count} rows"), controls)
                                     .text_size(typography::SMALL)
-                                    .rounded_full()
-                                    .bg(controls.canvas)
-                                    .px_2()
-                                    .py_0p5(),
+                                    .when(!self.history.collapsed, |count| {
+                                        count.rounded_full().bg(controls.canvas).px_2().py_0p5()
+                                    }),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.history.collapsed = !this.history.collapsed;
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        history_track(p).flex_none().children(
-                            ["Visible devices", "Focused device"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, label)| {
-                                    let selected = self.history.filter == i;
-                                    history_segment(
-                                        format!("reading-filter-{i}"),
-                                        label,
-                                        p,
-                                        selected,
-                                        self.history.scope_changed,
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if this.history.filter != i {
-                                                this.history.scope_changed = selection_start();
-                                            }
-                                            this.history.filter = i;
-                                            this.history.selected = None;
-                                            cx.notify();
-                                        },
-                                    ))
-                                }),
-                        ),
-                    )
-                    .child(
-                        charging_filter(
-                            p,
-                            self.history.charging_only,
-                            self.history.charging_changed,
-                            cx,
+                    .when(!self.history.collapsed, |toolbar| {
+                        toolbar.child(
+                            history_track(p).flex_none().children(
+                                ["Visible devices", "Focused device"]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, label)| {
+                                        let selected = self.history.filter == i;
+                                        history_segment(
+                                            format!("reading-filter-{i}"),
+                                            label,
+                                            p,
+                                            selected,
+                                            self.history.scope_changed,
+                                            cx,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if this.history.filter != i {
+                                                    this.history.scope_changed = selection_start();
+                                                }
+                                                this.history.filter = i;
+                                                this.history.selected = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                            ),
                         )
-                        .flex_none()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.history.charging_only = !this.history.charging_only;
-                            this.history.charging_changed = selection_start();
-                            this.history.selected = None;
-                            cx.notify();
-                        })),
-                    )
+                    })
+                    .when(!self.history.collapsed, |toolbar| {
+                        toolbar.child(
+                            charging_filter(
+                                p,
+                                self.history.charging_only,
+                                self.history.charging_changed,
+                                cx,
+                            )
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history.charging_only = !this.history.charging_only;
+                                this.history.charging_changed = selection_start();
+                                this.history.selected = None;
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -1446,35 +1596,40 @@ impl Dashboard {
                                     },
                                 )),
                             )
-                            .child(
-                                icon_button(
-                                    "copy-reading",
-                                    IconName::Copy,
-                                    p,
-                                    selected_copy.is_some(),
-                                    cx,
-                                )
-                                .tooltip(if selected_copy.is_some() {
-                                    "Copy reading"
-                                } else {
-                                    "Select a row to copy"
-                                })
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        if let Some((identity, reading)) = &selected_copy {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                format!(
-                                                    "{}\t{}\t{}\t{}\t{}",
-                                                    platform::date(reading.t),
-                                                    identity,
-                                                    percent(reading.p),
-                                                    voltage(reading.v),
-                                                    reading.c
-                                                ),
-                                            ));
-                                        }
-                                    },
-                                )),
+                            .when(
+                                !self.history.collapsed || selected_copy.is_some(),
+                                |actions| {
+                                    actions.child(
+                                        icon_button(
+                                            "copy-reading",
+                                            IconName::Copy,
+                                            p,
+                                            selected_copy.is_some(),
+                                            cx,
+                                        )
+                                        .tooltip(if selected_copy.is_some() {
+                                            "Copy reading"
+                                        } else {
+                                            "Select a row to copy"
+                                        })
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                if let Some((identity, reading)) = &selected_copy {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(format!(
+                                                            "{}\t{}\t{}\t{}\t{}",
+                                                            platform::date(reading.t),
+                                                            identity,
+                                                            percent(reading.p),
+                                                            voltage(reading.v),
+                                                            reading.c
+                                                        )),
+                                                    );
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                },
                             )
                             .child(
                                 icon_button(
@@ -1714,6 +1869,59 @@ fn charging_filter(p: Colors, active: bool, transition: Option<Instant>, cx: &gp
                     .h(px(12.)),
                 )
                 .child("Charging only"),
+        )
+}
+
+fn battery_gauge(level: Option<u8>, label: String, accent: Hsla, p: Colors, compact: bool) -> Div {
+    let diameter = px(if compact { 48. } else { 56. });
+    let stroke = px(3.);
+    let track = p.raised.blend(p.muted.opacity(0.12));
+    div()
+        .relative()
+        .size(diameter)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let center = bounds.center();
+                    let radius = (bounds.size.width - stroke) / 2.;
+                    let radii = point(radius, radius);
+                    let top = center - point(px(0.), radius);
+                    let bottom = center + point(px(0.), radius);
+                    let mut path = PathBuilder::stroke(stroke);
+                    path.move_to(top);
+                    path.arc_to(radii, px(0.), false, true, bottom);
+                    path.arc_to(radii, px(0.), false, true, top);
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, track);
+                    }
+                    if let Some(level) = level.filter(|level| *level > 0) {
+                        let angle = std::f32::consts::TAU * f32::from(level.min(100)) / 100.;
+                        let mut arc = PathBuilder::stroke(stroke);
+                        arc.move_to(top);
+                        if level > 50 {
+                            arc.arc_to(radii, px(0.), false, true, bottom);
+                        }
+                        let end = center + point(radius * angle.sin(), -radius * angle.cos());
+                        arc.arc_to(radii, px(0.), false, true, end);
+                        if let Ok(path) = arc.build() {
+                            window.paint_path(path, accent);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            metric(label, true)
+                .text_size(px(if compact { 14. } else { 16. }))
+                .text_color(if level.is_some() { p.text } else { p.muted }),
         )
 }
 
