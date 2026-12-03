@@ -1,7 +1,7 @@
 # Volty
 
 <p align="center" class="volty-logo">
-  <img src="icon.png" alt="Volty-RS logo" width="220">
+  <img src="icon.png" alt="Volty logo" width="220">
 </p>
 
 Volty is a Windows system-tray battery monitor for supported HID devices and
@@ -14,7 +14,7 @@ Volty is a hobby project with limited hardware validation. Device support and
 battery readings are best-effort; Volty is not production-ready and is not
 affiliated with Logitech.
 
-![Volty battery tray tooltip, light-theme right-click menu, and low-battery alert](hero.png)
+![Volty battery history dashboard, tray icon styles, and low-battery alert](hero.png)
 
 ## Start here
 

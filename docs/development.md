@@ -103,6 +103,14 @@ The new page-specific pieces are the searchable, sortable inventory table, devic
 
 ## README visuals
 
+After editing `crates/volty-tray/assets/volty-icon.svg`, regenerate the Windows
+icon, dashboard and MSIX artwork, and documentation logos from the workspace
+root:
+
+```powershell
+uv run scripts/render-brand.py
+```
+
 The renderer test generates temporary PNG previews for the README hero and tray
 icon comparison without launching the tray app:
 

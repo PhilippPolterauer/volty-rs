@@ -27,7 +27,7 @@
 
 .PARAMETER AssetsDirectory
     Optional folder with Square44x44Logo.png, Square150x150Logo.png, and
-    StoreLogo.png. Without it, assets are generated from the tray icon.
+    StoreLogo.png. Without it, assets are generated from the Volty app icon.
 
 .PARAMETER SkipBuild
     Reuse the existing build from target/package-managed instead of compiling.

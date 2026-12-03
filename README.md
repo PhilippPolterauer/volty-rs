@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" alt="Volty logo" width="96">
+  <img src="crates/volty-tray/assets/volty-icon.svg" alt="Volty logo" width="96">
 </p>
 
 <h1 align="center">Volty</h1>
