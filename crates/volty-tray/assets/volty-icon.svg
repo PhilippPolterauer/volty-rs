@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="volty-icon-title">
+  <title id="volty-icon-title">Volty battery icon</title>
+  <defs>
+    <linearGradient id="battery-face" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="64">
+      <stop offset="0" stop-color="#ffc367"/>
+      <stop offset=".48" stop-color="#ffa442"/>
+      <stop offset="1" stop-color="#ec7329"/>
+    </linearGradient>
+  </defs>
+  <rect x="23" y="2" width="18" height="10" rx="2.6" fill="#38261f"/>
+  <rect x="25" y="3.5" width="14" height="4" rx="1.2" fill="#f2a04e"/>
+  <rect x="9" y="8" width="46" height="54" rx="9" fill="#38261f"/>
+  <rect x="10.4" y="9.4" width="43.2" height="51.2" rx="7.6" fill="url(#battery-face)"/>
+  <path d="M31 15h15L35 31h10L22 55l5-16H17Z" fill="#251914"/>
+</svg>
