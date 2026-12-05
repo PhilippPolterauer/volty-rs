@@ -1,0 +1,44 @@
+pkgname=volty
+pkgver=0.18.0rc2
+pkgrel=1
+pkgdesc='Monitor supported peripheral battery levels from the system tray'
+arch=('x86_64')
+url='https://github.com/polterbytes/volty-rs'
+license=('MIT')
+depends=('dbus' 'glibc' 'systemd' 'systemd-libs' 'libgcc')
+makedepends=('pkgconf' 'rust')
+checkdepends=('desktop-file-utils')
+optdepends=('bluez: Bluetooth peripheral battery readings'
+            'upower: Peripheral battery readings from UPower'
+            'xdg-utils: Open the exported dashboard in a browser')
+options=('!debug' '!lto')
+_version=0.18.0-linux-rc.2
+source=("$pkgname-$_version.tar.gz::https://codeload.github.com/polterbytes/volty-rs/tar.gz/refs/tags/v$_version")
+sha256sums=('e5981244cc66f8e613cfe70074944a939a392ffcd4b9db468d86035ed3fd2e82')
+
+prepare() {
+    cd "$srcdir/volty-rs-$_version"
+    cargo fetch --locked --target host-tuple
+}
+
+build() {
+    cd "$srcdir/volty-rs-$_version"
+    cargo build --frozen --release --package volty-tray --target-dir target
+}
+
+check() {
+    cd "$srcdir/volty-rs-$_version"
+    target/release/volty --help | grep -qw tray
+    desktop-file-validate packaging/linux/volty.desktop
+}
+
+package() {
+    cd "$srcdir/volty-rs-$_version"
+    install -Dm755 target/release/volty "$pkgdir/usr/bin/volty"
+    install -Dm644 packaging/linux/volty.desktop "$pkgdir/usr/share/applications/volty.desktop"
+    install -Dm644 crates/volty-tray/assets/volty-favicon.png \
+        "$pkgdir/usr/share/icons/hicolor/192x192/apps/volty.png"
+    install -Dm644 packaging/linux/70-volty-hidraw.rules \
+        "$pkgdir/usr/lib/udev/rules.d/70-volty-hidraw.rules"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -75,6 +75,25 @@ command to upgrade. Use `sudo apt remove volty` to remove it. Both operations
 preserve user data in `$XDG_STATE_HOME/volty`, which defaults to
 `~/.local/state/volty` when `XDG_STATE_HOME` is unset.
 
+## Arch Linux and Omarchy
+
+The x86-64 Arch package installs Volty, its desktop launcher, and its udev
+rules. From the package download directory, run:
+
+```sh
+sha256sum --check volty-0.18.0rc2-1-x86_64.pkg.tar.zst.sha256 &&
+  sudo pacman -U ./volty-0.18.0rc2-1-x86_64.pkg.tar.zst
+```
+
+To build the package yourself, run `makepkg -si` in `packaging/arch` from
+an up-to-date Arch system with `base-devel` installed. The recipe builds
+the tagged Volty release candidate.
+
+Open **Volty** from the applications menu or run `volty tray` as your desktop
+user. If a supported USB device or receiver was already plugged in, reload the
+udev rules with `sudo udevadm control --reload-rules` and reconnect the device.
+Use `sudo pacman -R volty` to remove the package.
+
 ## Use the Windows tray app
 
 Volty monitors supported devices while it runs. The icon shows the lowest
