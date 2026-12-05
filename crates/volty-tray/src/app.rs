@@ -14,7 +14,7 @@ use device_ui::{
     update_visible_devices,
 };
 use history_recorder::HistoryRecorder;
-use labels::{append_config_error, battery_is_full, battery_status_label};
+use labels::{append_config_error, battery_status_label};
 use liveness::Liveness;
 use notifications::{process_device_reading, DeviceNotifications};
 use poll::PollUpdate;

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0-linux-rc.2] - 2026-12-05
+
+### Added
+
+- Linux desktop beta for Ubuntu 24.04 LTS amd64 with live peripheral battery readings, a tray icon, low-battery notifications, local history, dashboard export, and hardware capture and replay.
+- The Debian package installs an application launcher and udev access rules for supported devices. Start Volty from the applications menu or run `volty tray` in a desktop session with StatusNotifierItem support.
+
 ## [0.17.0] - 2026-11-24
 
 ### Added
