@@ -1843,9 +1843,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -2159,9 +2159,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -2636,11 +2636,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "volty-battery"
-version = "0.18.0-linux-rc.1"
+version = "0.18.0-linux-rc.2"
 
 [[package]]
 name = "volty-bluetooth"
-version = "0.18.0-linux-rc.1"
+version = "0.18.0-linux-rc.2"
 dependencies = [
  "volty-battery",
  "windows",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "volty-capture"
-version = "0.18.0-linux-rc.1"
+version = "0.18.0-linux-rc.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "volty-hid"
-version = "0.18.0-linux-rc.1"
+version = "0.18.0-linux-rc.2"
 dependencies = [
  "hidapi",
  "toml",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "volty-tray"
-version = "0.18.0-linux-rc.1"
+version = "0.18.0-linux-rc.2"
 dependencies = [
  "base64 0.22.1",
  "dbus",
